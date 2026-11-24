@@ -604,7 +604,7 @@ export function verifyInviteOtp(token: string, code: string) {
   });
 }
 
-export function claimInvitation(
+export async function claimInvitation(
   token: string,
   payload: {
     verification_id: string;
@@ -612,24 +612,35 @@ export function claimInvitation(
     password: string;
     password_confirm?: string;
     birth_date?: string | null;
+    terms_accepted?: boolean;
+    terms_version?: string;
   },
 ): Promise<LoginResponse> {
-  return apiRequest<LoginResponse>(`${V1}/invitations/${token}/claim/`, {
+  const body = await apiRequest<LoginResponse>(`${V1}/invitations/${token}/claim/`, {
     method: "POST",
     anonymous: true,
     body: {
       ...payload,
       password_confirm: payload.password_confirm ?? payload.password,
       birth_date: payload.birth_date ?? null,
+      terms_accepted: payload.terms_accepted ?? true,
     },
   });
+  if (body.access_token) {
+    await saveTokens(body.access_token, body.refresh_token ?? null);
+  }
+  return body;
 }
 
-export function acceptInvitation(token: string): Promise<LoginResponse> {
-  return apiRequest<LoginResponse>(`${V1}/invitations/${token}/claim/`, {
+export async function acceptInvitation(token: string): Promise<LoginResponse> {
+  const body = await apiRequest<LoginResponse>(`${V1}/invitations/${token}/claim/`, {
     method: "POST",
     body: {},
   });
+  if (body.access_token) {
+    await saveTokens(body.access_token, body.refresh_token ?? null);
+  }
+  return body;
 }
 
 // ── Uploads ─────────────────────────────────────────────────────────────────

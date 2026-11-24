@@ -1,6 +1,6 @@
 import { router, useLocalSearchParams } from "expo-router";
 import { ArrowRight, KeyRound, Phone } from "lucide-react-native";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { Brand } from "@/components/Brand";
@@ -32,6 +32,13 @@ export default function ForgotPasswordScreen() {
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [resendIn, setResendIn] = useState(0);
+
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const timer = setTimeout(() => setResendIn((prev) => prev - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [resendIn]);
 
   const assessment = assessPassword(password);
 
@@ -46,6 +53,7 @@ export default function ForgotPasswordScreen() {
     try {
       await api.requestPasswordReset(identifier);
       setStep("confirm");
+      setResendIn(60);
       show("کد بازیابی ارسال شد.", "success");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "ارسال کد انجام نشد.");
@@ -177,15 +185,33 @@ export default function ForgotPasswordScreen() {
           />
 
           {step === "confirm" ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setStep("request")}
-              style={{ alignSelf: "flex-start" }}
-            >
-              <AppText variant="caption" weight="medium" tone="brand">
-                تغییر شماره موبایل
-              </AppText>
-            </Pressable>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setStep("request")}
+                style={{ paddingVertical: 4 }}
+              >
+                <AppText variant="caption" weight="medium" tone="brand">
+                  تغییر شماره موبایل
+                </AppText>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                disabled={resendIn > 0 || busy}
+                onPress={requestCode}
+                style={{ paddingVertical: 4 }}
+              >
+                <AppText
+                  variant="caption"
+                  weight="medium"
+                  tone={resendIn > 0 ? "muted" : "brand"}
+                  numeric={resendIn > 0}
+                >
+                  {resendIn > 0 ? `ارسال مجدد (${toPersianDigits(resendIn)} ثانیه)` : "ارسال مجدد کد"}
+                </AppText>
+              </Pressable>
+            </View>
           ) : null}
         </Card>
       </View>

@@ -128,16 +128,29 @@ export default function LoginScreen() {
 
           <Button label="ورود به حساب" onPress={submit} loading={busy} fullWidth size="lg" />
 
-          <Pressable
-            accessibilityRole="link"
-            accessibilityLabel="فراموشی رمز عبور"
-            onPress={() => router.push({ pathname: "/forgot-password", params: { phone } })}
-            style={{ alignSelf: "flex-start", paddingVertical: 6 }}
-          >
-            <AppText variant="caption" weight="medium" tone="brand">
-              رمز عبور را فراموش کرده‌اید؟
-            </AppText>
-          </Pressable>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="فراموشی رمز عبور"
+              onPress={() => router.push({ pathname: "/forgot-password", params: { phone } })}
+              style={{ paddingVertical: 6 }}
+            >
+              <AppText variant="caption" weight="medium" tone="brand">
+                رمز عبور را فراموش کرده‌اید؟
+              </AppText>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="ثبت‌نام مربی"
+              onPress={() => router.push("/register")}
+              style={{ paddingVertical: 6 }}
+            >
+              <AppText variant="caption" weight="medium" tone="brand">
+                ثبت‌نام مربی / باشگاه
+              </AppText>
+            </Pressable>
+          </View>
         </Card>
 
         <View

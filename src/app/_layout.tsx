@@ -29,6 +29,7 @@ function RootNavigator() {
         <Stack.Screen name="index" />
         <Stack.Screen name="login" options={{ animation: "fade" }} />
         <Stack.Screen name="forgot-password" options={{ animation: "slide_from_left" }} />
+        <Stack.Screen name="invite/[token]" options={{ animation: "slide_from_left" }} />
         <Stack.Screen name="(app)" options={{ animation: "fade" }} />
         {/* Pushed detail screens live outside the tabs: a trip into one athlete
             or one plan is a drill-down with its own back button, not a tab. */}
