@@ -1,10 +1,12 @@
 import { router, useLocalSearchParams } from "expo-router";
 import { useMutation } from "@tanstack/react-query";
+import * as Haptics from "expo-haptics";
 import {
   Check,
   ChevronRight,
   Clock,
   Dumbbell,
+  Info,
   ListOrdered,
   Minus,
   Plus,
@@ -12,7 +14,7 @@ import {
   Timer,
   X,
 } from "lucide-react-native";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
 import { Image } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -142,6 +144,26 @@ function SessionRunner({
   const [notes, setNotes] = useState("");
   const [exitOpen, setExitOpen] = useState(false);
   const [listOpen, setListOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+
+  const { state, currentExercise } = machine;
+  const phase = state.phase;
+
+  // Haptic cues on rest countdown finish and tick warnings
+  useEffect(() => {
+    if (phase === "rest") {
+      if (state.restRemaining === 0) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } else if (state.restRemaining <= 3 && state.restRemaining > 0) {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      }
+    }
+  }, [phase, state.restRemaining]);
+
+  const handleConfirm = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    machine.confirm();
+  };
 
   const save = useMutation({
     mutationFn: () =>
@@ -172,8 +194,6 @@ function SessionRunner({
     },
   });
 
-  const { state, currentExercise } = machine;
-  const phase = state.phase;
   const progressPct = state.steps.length ? (machine.completedCount / state.steps.length) * 100 : 0;
 
   const requestExit = () => {
@@ -218,7 +238,12 @@ function SessionRunner({
             </AppText>
           </View>
         </View>
-        <IconButton icon={ListOrdered} label="فهرست حرکات" onPress={() => setListOpen(true)} />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          {currentExercise ? (
+            <IconButton icon={Info} label="راهنمای حرکت" onPress={() => setGuideOpen(true)} />
+          ) : null}
+          <IconButton icon={ListOrdered} label="فهرست حرکات" onPress={() => setListOpen(true)} />
+        </View>
       </View>
 
       <View style={{ paddingHorizontal: theme.spacing.lg }}>
@@ -393,7 +418,7 @@ function SessionRunner({
                 label="انجام دادم"
                 size="lg"
                 icon={Check}
-                onPress={machine.confirm}
+                onPress={handleConfirm}
                 fullWidth
               />
 
@@ -470,6 +495,51 @@ function SessionRunner({
           machine.finish();
         }}
       />
+
+      {/* Mid-workout Exercise Guide Sheet */}
+      <Sheet
+        visible={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        title={currentExercise?.name ?? "راهنمای حرکت"}
+        description={currentExercise?.canonicalName ?? undefined}
+      >
+        <View style={{ gap: theme.spacing.md, alignItems: "center" }}>
+          {currentExercise?.frames?.[0] ? (
+            <Image
+              source={{ uri: currentExercise.frames[0] }}
+              style={{
+                width: "100%",
+                height: 180,
+                borderRadius: theme.radius.md,
+                backgroundColor: theme.colors.surfaceSubtle,
+              }}
+              contentFit="contain"
+            />
+          ) : null}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, width: "100%" }}>
+            {currentExercise?.targetSets ? (
+              <MetaChip label={`${toPersianDigits(currentExercise.targetSets)} ست`} />
+            ) : null}
+            {currentExercise?.reps ? (
+              <MetaChip label={`${toPersianDigits(currentExercise.reps)} تکرار`} />
+            ) : null}
+            {currentExercise?.restSeconds ? (
+              <MetaChip label={`استراحت ${formatRest(currentExercise.restSeconds)}`} />
+            ) : null}
+          </View>
+          {currentExercise?.instructions ? (
+            <Card style={{ width: "100%", gap: 6 }}>
+              <AppText variant="caption" weight="bold" tone="brand">
+                توصیه‌های مربی:
+              </AppText>
+              <AppText variant="caption" tone="secondary">
+                {currentExercise.instructions}
+              </AppText>
+            </Card>
+          ) : null}
+          <Button label="متوجه شدم" fullWidth onPress={() => setGuideOpen(false)} />
+        </View>
+      </Sheet>
 
       {planName ? (
         <View style={{ paddingHorizontal: theme.spacing.lg, paddingBottom: 2 }}>

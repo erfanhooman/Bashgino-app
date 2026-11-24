@@ -6,7 +6,7 @@ import { View } from "react-native";
 import { AppScreen } from "@/components/AppScreen";
 import { Button } from "@/components/ui/button";
 import { ErrorState, SkeletonCard, StatTile } from "@/components/ui/layout";
-import { Badge, Card } from "@/components/ui/surface";
+import { Badge, Card, SectionHeader } from "@/components/ui/surface";
 import { AppText } from "@/components/ui/text";
 import { useWorkoutSessions } from "@/hooks/queries";
 import { useOrgId } from "@/store/session";
@@ -22,9 +22,8 @@ const formatDuration = (seconds: number | null) => {
 /**
  * Practice history.
  *
- * Answers "how much have I actually trained?" with real totals from the session
- * list — volume renders as «—» when zero rather than «۰ کیلو», because a zero
- * that looks like a measurement reads as a bug.
+ * Answers "how much have I actually trained?" with lifetime totals on top,
+ * then every logged session grouped by Persian month.
  */
 export default function WorkoutHistoryScreen() {
   const theme = useTheme();
@@ -39,6 +38,18 @@ export default function WorkoutHistoryScreen() {
     const volume = sessions.reduce((total, session) => total + (session.total_volume_kg ?? 0), 0);
     const sets = sessions.reduce((total, session) => total + session.completed_set_count, 0);
     return { completed: completed.length, partial, duration, volume, sets };
+  }, [sessions]);
+
+  const monthGroups = useMemo(() => {
+    const map = new Map<string, typeof sessions>();
+    for (const session of sessions) {
+      const parts = formatJalaliDate(session.started_at, { format: "short" }).split(" ");
+      const month = parts.length >= 3 ? parts.slice(1).join(" ") : formatJalaliDate(session.started_at);
+      const list = map.get(month) ?? [];
+      list.push(session);
+      map.set(month, list);
+    }
+    return Array.from(map.entries());
   }, [sessions]);
 
   return (
@@ -98,38 +109,58 @@ export default function WorkoutHistoryScreen() {
           </AppText>
         </Card>
       ) : (
-        <View style={{ gap: theme.spacing.sm }}>
-          {sessions.map((session) => (
-            <Card key={session.id} padded={false} style={{ padding: theme.spacing.md }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                <View
-                  style={{
-                    width: 38,
-                    height: 38,
-                    borderRadius: theme.radius.sm,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    backgroundColor: theme.colors.primarySubtle,
-                  }}
-                >
-                  <Activity size={17} color={theme.colors.brandInk} strokeWidth={2} />
-                </View>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <AppText variant="body" weight="medium" numberOfLines={1}>
-                    {session.plan_day_name ?? "جلسه تمرین"}
-                  </AppText>
-                  <AppText variant="caption" tone="muted">
-                    {formatJalaliDate(session.started_at, { format: "medium", showTime: true })}
-                  </AppText>
-                </View>
-                <View style={{ alignItems: "flex-end", gap: 3 }}>
-                  {session.status !== "COMPLETED" ? <Badge label="نیمه‌کاره" tone="warning" /> : null}
-                  <AppText variant="overline" tone="muted" numeric>
-                    {toPersianDigits(session.completed_set_count)} ست · {formatDuration(session.duration_seconds)}
-                  </AppText>
-                </View>
-              </View>
-            </Card>
+        <View style={{ gap: theme.spacing.xl }}>
+          {monthGroups.map(([month, rows]) => (
+            <View key={month} style={{ gap: theme.spacing.sm }}>
+              <SectionHeader title={month} hint={`${toPersianDigits(rows.length)} جلسه`} />
+              {rows.map((session) => (
+                <Card key={session.id} padded={false} style={{ padding: theme.spacing.md, gap: 6 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                    <View
+                      style={{
+                        width: 38,
+                        height: 38,
+                        borderRadius: theme.radius.sm,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        backgroundColor: theme.colors.primarySubtle,
+                      }}
+                    >
+                      <Activity size={17} color={theme.colors.brandInk} strokeWidth={2} />
+                    </View>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <AppText variant="body" weight="medium" numberOfLines={1}>
+                        {session.plan_day_name ?? "جلسه تمرین"}
+                      </AppText>
+                      <AppText variant="caption" tone="muted">
+                        {formatJalaliDate(session.started_at, { format: "medium", showTime: true })}
+                      </AppText>
+                    </View>
+                    <View style={{ alignItems: "flex-end", gap: 3 }}>
+                      {session.status !== "COMPLETED" ? <Badge label="نیمه‌کاره" tone="warning" /> : null}
+                      <AppText variant="overline" tone="muted" numeric>
+                        {toPersianDigits(session.completed_set_count)} ست · {formatDuration(session.duration_seconds)}
+                      </AppText>
+                    </View>
+                  </View>
+
+                  {session.client_notes ? (
+                    <View
+                      style={{
+                        paddingTop: 6,
+                        marginTop: 4,
+                        borderTopWidth: 1,
+                        borderTopColor: theme.colors.border,
+                      }}
+                    >
+                      <AppText variant="caption" tone="secondary">
+                        یادداشت: {session.client_notes}
+                      </AppText>
+                    </View>
+                  ) : null}
+                </Card>
+              ))}
+            </View>
           ))}
         </View>
       )}
