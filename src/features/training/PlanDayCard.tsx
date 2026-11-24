@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Image } from "expo-image";
-import { ChevronDown, ChevronUp, Copy, Dumbbell, Plus, Search, Trash2 } from "lucide-react-native";
+import { ChevronDown, ChevronUp, Copy, Dumbbell, Info, Plus, Search, Trash2 } from "lucide-react-native";
 import { useMemo, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
 
 import {
   WEEK_DAY_LABELS,
@@ -341,6 +341,25 @@ function ExerciseRow({
  * item so the draft keeps its canonical name and muscle labels without a second
  * request.
  */
+export const MUSCLE_OPTIONS = [
+  { key: "", label: "همه عضلات" },
+  { key: "chest", label: "سینه" },
+  { key: "back", label: "پشت" },
+  { key: "shoulders", label: "سرشانه" },
+  { key: "legs", label: "پاها" },
+  { key: "arms", label: "بازوها" },
+  { key: "core", label: "شکم" },
+];
+
+const EQUIPMENT_OPTIONS = [
+  { key: "", label: "همه تجهیزات" },
+  { key: "barbell", label: "هالتر" },
+  { key: "dumbbell", label: "دمبل" },
+  { key: "cable", label: "سیم‌کش" },
+  { key: "machine", label: "دستگاه" },
+  { key: "bodyweight", label: "وزن بدن" },
+];
+
 export function ExercisePickerSheet({
   visible,
   onClose,
@@ -352,10 +371,19 @@ export function ExercisePickerSheet({
 }) {
   const theme = useTheme();
   const [search, setSearch] = useState("");
+  const [muscle, setMuscle] = useState("");
+  const [equipment, setEquipment] = useState("");
+  const [detailItem, setDetailItem] = useState<ExerciseListItem | null>(null);
 
   const query = useQuery({
-    queryKey: ["exercise-picker", search],
-    queryFn: () => api.getExercises({ q: search || undefined, pageSize: 30 }),
+    queryKey: ["exercise-picker", search, muscle, equipment],
+    queryFn: () =>
+      api.getExercises({
+        q: search || undefined,
+        muscle: muscle || undefined,
+        equipment: equipment || undefined,
+        pageSize: 30,
+      }),
     enabled: visible,
     staleTime: 5 * 60_000,
   });
@@ -367,59 +395,180 @@ export function ExercisePickerSheet({
   }, [query.data]);
 
   return (
-    <Sheet visible={visible} onClose={onClose} title="افزودن حرکت" description="جست‌وجو در کتابخانه حرکات">
-      <View style={{ gap: theme.spacing.sm }}>
-        <Input
-          placeholder="نام حرکت"
-          value={search}
-          onChangeText={setSearch}
-          leading={<Search size={17} color={theme.colors.textMuted} strokeWidth={2} />}
-          autoCorrect={false}
-        />
+    <>
+      <Sheet visible={visible} onClose={onClose} title="افزودن حرکت" description="جست‌وجو و فیلتر کتابخانه حرکات">
+        <View style={{ gap: theme.spacing.sm }}>
+          <Input
+            placeholder="نام حرکت"
+            value={search}
+            onChangeText={setSearch}
+            leading={<Search size={17} color={theme.colors.textMuted} strokeWidth={2} />}
+            autoCorrect={false}
+          />
 
-        {query.isLoading ? (
-          <AppText variant="caption" tone="muted">
-            در حال جست‌وجو…
-          </AppText>
-        ) : rows.length === 0 ? (
-          <AppText variant="caption" tone="muted">
-            حرکتی با این نام پیدا نشد.
-          </AppText>
-        ) : (
-          rows.slice(0, 30).map((item) => (
-            <Card
-              key={item.id}
-              padded={false}
+          {/* Muscle Group Filter Chips */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 2 }}>
+            {MUSCLE_OPTIONS.map((opt) => {
+              const active = muscle === opt.key;
+              return (
+                <Pressable
+                  key={opt.key}
+                  onPress={() => setMuscle(opt.key)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: theme.radius.sm,
+                    backgroundColor: active ? theme.colors.primarySubtle : theme.colors.surfaceSubtle,
+                    borderWidth: 1,
+                    borderColor: active ? theme.colors.brandInk : theme.colors.border,
+                  }}
+                >
+                  <AppText variant="caption" weight={active ? "bold" : "medium"} tone={active ? "brand" : "secondary"}>
+                    {opt.label}
+                  </AppText>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {/* Equipment Filter Chips */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 2 }}>
+            {EQUIPMENT_OPTIONS.map((opt) => {
+              const active = equipment === opt.key;
+              return (
+                <Pressable
+                  key={opt.key}
+                  onPress={() => setEquipment(opt.key)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: theme.radius.sm,
+                    backgroundColor: active ? theme.colors.primarySubtle : theme.colors.surfaceSubtle,
+                    borderWidth: 1,
+                    borderColor: active ? theme.colors.brandInk : theme.colors.border,
+                  }}
+                >
+                  <AppText variant="caption" weight={active ? "bold" : "medium"} tone={active ? "brand" : "secondary"}>
+                    {opt.label}
+                  </AppText>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {query.isLoading ? (
+            <AppText variant="caption" tone="muted">
+              در حال جست‌وجو…
+            </AppText>
+          ) : rows.length === 0 ? (
+            <AppText variant="caption" tone="muted">
+              حرکتی با این مشخصات پیدا نشد.
+            </AppText>
+          ) : (
+            rows.slice(0, 30).map((item) => (
+              <Card
+                key={item.id}
+                padded={false}
+                onPress={() => {
+                  onSelect(toLibraryItem(item));
+                  setSearch("");
+                  onClose();
+                }}
+                style={{ padding: theme.spacing.sm, gap: 8, flexDirection: "row", alignItems: "center" }}
+              >
+                <ExerciseThumb url={resolveMediaUrl(item.thumbnail_url)} size={48} />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <AppText variant="body" weight="medium" numberOfLines={1}>
+                    {item.localized_name || item.canonical_name}
+                  </AppText>
+                  <AppText variant="caption" tone="muted" numberOfLines={1}>
+                    {[
+                      item.primary_muscles?.[0]?.localized_name_fa ??
+                        item.primary_muscles?.[0]?.canonical_name ??
+                        null,
+                      item.equipment?.[0]?.localized_name_fa ?? item.equipment?.[0]?.canonical_name ?? null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") ||
+                      item.category ||
+                      "—"}
+                  </AppText>
+                </View>
+
+                {/* Detail info trigger */}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="اطلاعات حرکت"
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    setDetailItem(item);
+                  }}
+                  hitSlop={8}
+                  style={{ padding: 6 }}
+                >
+                  <Info size={18} color={theme.colors.brandInk} strokeWidth={2} />
+                </Pressable>
+              </Card>
+            ))
+          )}
+        </View>
+      </Sheet>
+
+      {/* Exercise Detail Sheet */}
+      <Sheet
+        visible={Boolean(detailItem)}
+        onClose={() => setDetailItem(null)}
+        title={detailItem?.localized_name || detailItem?.canonical_name || "جزئیات حرکت"}
+        footer={
+          detailItem ? (
+            <Button
+              label="افزودن به برنامه"
+              fullWidth
               onPress={() => {
-                onSelect(toLibraryItem(item));
+                onSelect(toLibraryItem(detailItem));
+                setDetailItem(null);
                 setSearch("");
                 onClose();
               }}
-              style={{ padding: theme.spacing.sm, gap: 8, flexDirection: "row", alignItems: "center" }}
-            >
-              <ExerciseThumb url={resolveMediaUrl(item.thumbnail_url)} size={48} />
-              <View style={{ flex: 1, gap: 2 }}>
-                <AppText variant="body" weight="medium" numberOfLines={1}>
-                  {item.localized_name || item.canonical_name}
+            />
+          ) : undefined
+        }
+      >
+        {detailItem ? (
+          <View style={{ gap: theme.spacing.md, alignItems: "center" }}>
+            <ExerciseThumb url={resolveMediaUrl(detailItem.thumbnail_url)} size={96} />
+            <View style={{ gap: 4, alignItems: "center" }}>
+              <AppText variant="subtitle" weight="bold">
+                {detailItem.localized_name || detailItem.canonical_name}
+              </AppText>
+              {detailItem.canonical_name !== detailItem.localized_name ? (
+                <AppText variant="caption" tone="muted">
+                  {detailItem.canonical_name}
                 </AppText>
-                <AppText variant="caption" tone="muted" numberOfLines={1}>
-                  {[
-                    item.primary_muscles?.[0]?.localized_name_fa ??
-                      item.primary_muscles?.[0]?.canonical_name ??
-                      null,
-                    item.equipment?.[0]?.localized_name_fa ?? item.equipment?.[0]?.canonical_name ?? null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ") ||
-                    item.category ||
-                    "—"}
-                </AppText>
-              </View>
-            </Card>
-          ))
-        )}
-      </View>
-    </Sheet>
+              ) : null}
+            </View>
+
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, justifyContent: "center" }}>
+              {(detailItem.primary_muscles ?? []).map((m) => (
+                <MetaChip key={m.canonical_name} label={`عضله اصلی: ${m.localized_name_fa || m.canonical_name}`} />
+              ))}
+              {(detailItem.equipment ?? []).map((eq) => (
+                <MetaChip key={eq.canonical_name} label={`وسیله: ${eq.localized_name_fa || eq.canonical_name}`} />
+              ))}
+              {detailItem.category ? (
+                <MetaChip label={`دسته‌بندی: ${detailItem.category}`} />
+              ) : null}
+              {detailItem.movement_pattern ? (
+                <MetaChip label={`الگو: ${detailItem.movement_pattern}`} />
+              ) : null}
+              {detailItem.difficulty ? (
+                <MetaChip label={`سطح: ${detailItem.difficulty}`} />
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+      </Sheet>
+    </>
   );
 }
 
