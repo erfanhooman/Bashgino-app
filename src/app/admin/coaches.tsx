@@ -1,6 +1,7 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import * as Clipboard from "expo-clipboard";
 import { router } from "expo-router";
-import { Plus, Search, ShieldCheck, UserCog, UserPlus } from "lucide-react-native";
+import { Copy, Plus, Search, Send, ShieldCheck, UserCog, UserPlus } from "lucide-react-native";
 import { useMemo, useState } from "react";
 import { View } from "react-native";
 
@@ -18,6 +19,7 @@ import * as api from "@/services/api/endpoints";
 import { useOrgId } from "@/store/session";
 import { useTheme } from "@/theme";
 import { formatJalaliDate, toAsciiDigits, toPersianDigits } from "@bashgino/domain";
+import type { Invitation } from "@bashgino/types";
 
 /** Coaching staff roster & invite management. */
 export default function AdminCoachesScreen() {
@@ -28,11 +30,20 @@ export default function AdminCoachesScreen() {
   const queryClient = useQueryClient();
   const { show } = useSnackbar();
   const query = useOrgCoaches(orgId);
+  const pendingInvitations = useQuery<Invitation[]>({
+    queryKey: ["coach-invitations", orgId],
+    queryFn: () =>
+      orgId
+        ? api.getInvitations(orgId, { role: "COACH", status: "PENDING" })
+        : Promise.resolve([]),
+    enabled: Boolean(orgId),
+  });
 
   const [search, setSearch] = useState("");
   const [inviteOpen, setInviteOpen] = useState(false);
   const [invitePhone, setInvitePhone] = useState("");
   const [inviteError, setInviteError] = useState<string | null>(null);
+  const [resendingToken, setResendingToken] = useState<string | null>(null);
 
   const rows = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -45,6 +56,17 @@ export default function AdminCoachesScreen() {
     );
   }, [query.data, search]);
 
+  const pendingRows = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    const list = pendingInvitations.data ?? [];
+    if (!needle) return list;
+    return list.filter(
+      (inv) =>
+        (inv.recipient_phone ?? "").includes(needle) ||
+        (inv.recipient_phone_masked ?? "").includes(needle),
+    );
+  }, [pendingInvitations.data, search]);
+
   const inviteCoach = useMutation({
     mutationFn: () => {
       const clean = toAsciiDigits(invitePhone).replace(/[^\d+]/g, "").trim();
@@ -56,6 +78,7 @@ export default function AdminCoachesScreen() {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["org-coaches", orgId] });
+      void queryClient.invalidateQueries({ queryKey: ["coach-invitations", orgId] });
       setInviteOpen(false);
       setInvitePhone("");
       setInviteError(null);
@@ -69,8 +92,11 @@ export default function AdminCoachesScreen() {
   return (
     <AppScreen
       showHeader={false}
-      refreshing={query.isRefetching}
-      onRefresh={() => void query.refetch()}
+      refreshing={query.isRefetching || pendingInvitations.isRefetching}
+      onRefresh={() => {
+        void query.refetch();
+        void pendingInvitations.refetch();
+      }}
       contentContainerStyle={{ gap: theme.spacing.md }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
@@ -98,6 +124,90 @@ export default function AdminCoachesScreen() {
         onChangeText={setSearch}
         leading={<Search size={17} color={theme.colors.textMuted} strokeWidth={2} />}
       />
+
+      {pendingRows.length > 0 && (
+        <View style={{ gap: theme.spacing.xs }}>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+            <AppText variant="overline" tone="muted">
+              دعوت‌های در انتظار مربیان ({toPersianDigits(pendingRows.length)})
+            </AppText>
+            <Badge label="در انتظار ثبت‌نام" tone="warning" />
+          </View>
+          {pendingRows.map((invitation) => {
+            const claimUrl =
+              invitation.claim_url ||
+              `https://bashgino.com/invite/${invitation.token}`;
+            const isResending = resendingToken === invitation.token;
+            const phone = invitation.recipient_phone_masked ?? invitation.recipient_phone;
+
+            return (
+              <Card
+                key={invitation.token}
+                style={{
+                  gap: 8,
+                  backgroundColor: theme.colors.warningSubtle,
+                  borderColor: theme.colors.warningBorder,
+                }}
+              >
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <AppText variant="caption" weight="semibold" numeric>
+                      {ltrIsolate(phone)}
+                    </AppText>
+                    <AppText variant="overline" tone="secondary">
+                      {invitation.sms_sent ? "لینک دعوت پیامک شده است" : "در انتظار ثبت‌نام"}
+                    </AppText>
+                    {invitation.created_at ? (
+                      <AppText variant="overline" tone="muted">
+                        تاریخ دعوت: {formatJalaliDate(invitation.created_at, { format: "medium" })}
+                      </AppText>
+                    ) : null}
+                  </View>
+                  <View style={{ flexDirection: "row", gap: 6 }}>
+                    <Button
+                      label="کپی لینک"
+                      size="sm"
+                      variant="secondary"
+                      icon={Copy}
+                      onPress={async () => {
+                        await Clipboard.setStringAsync(claimUrl);
+                        show("لینک دعوت کپی شد.", "success");
+                      }}
+                    />
+                    <Button
+                      label="ارسال دوباره"
+                      size="sm"
+                      variant="outline"
+                      icon={Send}
+                      loading={isResending}
+                      disabled={Boolean(resendingToken)}
+                      onPress={async () => {
+                        setResendingToken(invitation.token);
+                        try {
+                          await api.resendInvitation(orgId as string, invitation.token);
+                          show("دعوت‌نامه دوباره ارسال شد.", "success");
+                          void pendingInvitations.refetch();
+                        } catch (err) {
+                          show(err instanceof Error ? err.message : "ارسال انجام نشد.", "error");
+                        } finally {
+                          setResendingToken(null);
+                        }
+                      }}
+                    />
+                  </View>
+                </View>
+              </Card>
+            );
+          })}
+        </View>
+      )}
 
       {query.isLoading ? (
         <SkeletonCard rows={4} />
