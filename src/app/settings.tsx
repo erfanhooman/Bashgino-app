@@ -362,6 +362,12 @@ export default function SettingsScreen() {
               باشگینو — سامانه هوشمند مدیریت و تمرین ورزشی. نسخه اپلیکیشن ۱.۰.۰
             </AppText>
             <Brand size={30} tagline="نسخه اندروید" />
+            <Button
+              label="مشاهده شرایط و قوانین استفاده"
+              variant="outline"
+              size="sm"
+              onPress={() => router.push("/terms")}
+            />
           </Card>
 
           <Button

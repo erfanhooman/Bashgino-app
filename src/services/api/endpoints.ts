@@ -643,6 +643,15 @@ export async function acceptInvitation(token: string): Promise<LoginResponse> {
   return body;
 }
 
+export function getTerms() {
+  return apiRequest<{
+    version: string;
+    effective_date: string;
+    content: string;
+    sections?: { title: string; body: string }[];
+  }>(`${V1}/auth/terms/`, { anonymous: true });
+}
+
 // ── Uploads ─────────────────────────────────────────────────────────────────
 
 export function getUploadIntent(orgId: string, payload: { kind: string; content_type?: string }) {
