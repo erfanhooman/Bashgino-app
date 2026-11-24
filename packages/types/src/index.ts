@@ -225,6 +225,7 @@ export interface TrainingPlanExercise {
   target_reps: string;
   target_duration_seconds: number | null;
   target_weight_kg: number | null;
+  previous_actual_weight_kg?: number | null;
   target_rpe: number | null;
   rest_interval_seconds: number;
   tempo: string | null;
