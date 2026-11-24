@@ -18,6 +18,9 @@ import { formatJalaliDate, toPersianDigits } from "@bashgino/domain";
  * Every number comes from `GET /dashboard-summary/`, which the server scopes to
  * the caller's roster — a coach's counts cover only their own trainees, an
  * admin's cover the gym. Nothing on this screen is estimated client-side.
+ *
+ * Subscription meters and capacity indicators are deliberately kept off the
+ * coaching desk to avoid clutter; they are housed exclusively in Settings and Billing.
  */
 export function CoachHome() {
   const theme = useTheme();
