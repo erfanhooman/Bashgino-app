@@ -338,16 +338,19 @@ export function ActionMenu({
 
 // ── Snackbar ────────────────────────────────────────────────────────────────
 
-type SnackTone = "default" | "success" | "error";
-interface SnackMessage {
+export type SnackTone = "default" | "success" | "error";
+export interface SnackMessage {
   id: number;
   message: string;
   tone: SnackTone;
 }
 
-const SnackbarContext = createContext<{
+export interface SnackbarContextValue {
   show: (message: string, tone?: SnackTone) => void;
-} | null>(null);
+  hide: () => void;
+}
+
+const SnackbarContext = createContext<SnackbarContextValue | null>(null);
 
 /**
  * Toast host.
@@ -363,6 +366,20 @@ export function SnackbarProvider({ children }: { children: ReactNode }) {
   const opacity = useAnimatedValue(0);
   const counter = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const hide = useCallback(() => {
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    Animated.timing(opacity, {
+      toValue: 0,
+      duration: 180,
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (finished) setCurrent(null);
+    });
+  }, [opacity]);
 
   const show = useCallback(
     (message: string, tone: SnackTone = "default") => {
@@ -383,28 +400,22 @@ export function SnackbarProvider({ children }: { children: ReactNode }) {
 
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
-      Animated.timing(opacity, {
-        toValue: 0,
-        duration: 180,
-        useNativeDriver: true,
-      }).start(({ finished }) => {
-        if (finished) setCurrent(null);
-      });
+      hide();
     }, 3200);
 
     return () => {
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [current, opacity, theme.motion.bezier.out]);
+  }, [current, opacity, theme.motion.bezier.out, hide]);
 
-  const value = useMemo(() => ({ show }), [show]);
+  const value = useMemo(() => ({ show, hide }), [show, hide]);
 
   return (
     <SnackbarContext.Provider value={value}>
       {children}
       {current ? (
         <Animated.View
-          pointerEvents="none"
+          pointerEvents="box-none"
           style={{
             position: "absolute",
             left: theme.spacing.lg,
@@ -424,12 +435,38 @@ export function SnackbarProvider({ children }: { children: ReactNode }) {
               borderRadius: theme.radius.md,
               paddingHorizontal: 14,
               paddingVertical: 12,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
               ...theme.shadows.raised,
             }}
           >
-            <AppText variant="caption" style={{ color: theme.colors.inverseText }}>
+            <AppText
+              variant="caption"
+              tone="inverse"
+              style={{
+                flex: 1,
+              }}
+            >
               {current.message}
             </AppText>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="بستن"
+              hitSlop={10}
+              onPress={hide}
+              style={({ pressed }) => ({
+                width: 24,
+                height: 24,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: theme.radius.full,
+                opacity: pressed ? 0.7 : 1,
+              })}
+            >
+              <X size={16} color={theme.colors.inverseText} strokeWidth={2.2} />
+            </Pressable>
           </View>
         </Animated.View>
       ) : null}
