@@ -49,6 +49,7 @@ export default function AdminClientsScreen() {
     return rows.filter((client) => {
       if (tab === "unassigned" && client.primary_coach) return false;
       if (tab === "active" && client.status !== "ACTIVE") return false;
+      if (tab === "archived" && client.status !== "ARCHIVED") return false;
       if (!needle) return true;
       return (
         (client.user?.full_name ?? "").toLowerCase().includes(needle) ||
@@ -100,6 +101,7 @@ export default function AdminClientsScreen() {
           { key: "all", label: "همه", count: rows.length },
           { key: "unassigned", label: "بدون مربی", count: unassigned.length },
           { key: "active", label: "فعال", count: rows.filter((c) => c.status === "ACTIVE").length },
+          { key: "archived", label: "بایگانی", count: rows.filter((c) => c.status === "ARCHIVED").length },
         ]}
       />
 

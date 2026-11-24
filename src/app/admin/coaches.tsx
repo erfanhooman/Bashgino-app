@@ -1,28 +1,38 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { Search, ShieldCheck, UserCog } from "lucide-react-native";
+import { Plus, Search, ShieldCheck, UserCog, UserPlus } from "lucide-react-native";
 import { useMemo, useState } from "react";
 import { View } from "react-native";
 
 import { AppScreen } from "@/components/AppScreen";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/form";
+import { FieldError, Input } from "@/components/ui/form";
 import { ErrorState, SkeletonCard } from "@/components/ui/layout";
+import { Sheet, useSnackbar } from "@/components/ui/overlay";
 import { Avatar, Badge, Card, EmptyState } from "@/components/ui/surface";
 import { AppText, ltrIsolate } from "@/components/ui/text";
 import { useOrgCoaches } from "@/hooks/queries";
+import { useRequireRole } from "@/hooks/useRequireRole";
+import { ApiError } from "@/services/api/client";
+import * as api from "@/services/api/endpoints";
 import { useOrgId } from "@/store/session";
 import { useTheme } from "@/theme";
-import { formatJalaliDate, toPersianDigits } from "@bashgino/domain";
-import { useRequireRole } from "@/hooks/useRequireRole";
+import { formatJalaliDate, toAsciiDigits, toPersianDigits } from "@bashgino/domain";
 
-/** Coaching staff roster — cards, because a five-column table is unreadable at 390dp. */
+/** Coaching staff roster & invite management. */
 export default function AdminCoachesScreen() {
   useRequireRole(["ORG_ADMIN"]);
 
   const theme = useTheme();
   const orgId = useOrgId();
+  const queryClient = useQueryClient();
+  const { show } = useSnackbar();
   const query = useOrgCoaches(orgId);
+
   const [search, setSearch] = useState("");
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [invitePhone, setInvitePhone] = useState("");
+  const [inviteError, setInviteError] = useState<string | null>(null);
 
   const rows = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -35,6 +45,27 @@ export default function AdminCoachesScreen() {
     );
   }, [query.data, search]);
 
+  const inviteCoach = useMutation({
+    mutationFn: () => {
+      const clean = toAsciiDigits(invitePhone).replace(/[^\d+]/g, "").trim();
+      if (clean.length < 10) throw new Error("شماره همراه معتبر وارد کنید.");
+      return api.inviteUser(orgId as string, {
+        phone_number: clean,
+        role: "COACH",
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["org-coaches", orgId] });
+      setInviteOpen(false);
+      setInvitePhone("");
+      setInviteError(null);
+      show("دعوت‌نامه برای مربی پیامک شد.", "success");
+    },
+    onError: (err) => {
+      setInviteError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : "ارسال دعوت انجام نشد.");
+    },
+  });
+
   return (
     <AppScreen
       showHeader={false}
@@ -42,7 +73,15 @@ export default function AdminCoachesScreen() {
       onRefresh={() => void query.refetch()}
       contentContainerStyle={{ gap: theme.spacing.md }}
     >
-      <Button label="بازگشت" variant="ghost" size="sm" onPress={() => router.back()} style={{ alignSelf: "flex-start" }} />
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+        <Button label="بازگشت" variant="ghost" size="sm" onPress={() => router.back()} />
+        <Button
+          label="دعوت مربی"
+          size="sm"
+          icon={UserPlus}
+          onPress={() => setInviteOpen(true)}
+        />
+      </View>
 
       <View style={{ gap: 4 }}>
         <AppText variant="display" weight="extrabold">
@@ -67,8 +106,15 @@ export default function AdminCoachesScreen() {
       ) : rows.length === 0 ? (
         <EmptyState
           title="مربی‌ای یافت نشد"
-          description="با دعوت مربی از نسخه وب، کادر باشگاه را کامل کنید."
+          description="با دعوت مربی، کادر باشگاه را کامل کنید."
           icon={<UserCog size={24} color={theme.colors.brandInk} strokeWidth={1.8} />}
+          action={
+            <Button
+              label="دعوت اولین مربی"
+              icon={Plus}
+              onPress={() => setInviteOpen(true)}
+            />
+          }
         />
       ) : (
         <View style={{ gap: theme.spacing.sm }}>
@@ -112,6 +158,35 @@ export default function AdminCoachesScreen() {
           ))}
         </View>
       )}
+
+      {/* Invite Coach Sheet */}
+      <Sheet
+        visible={inviteOpen}
+        onClose={() => setInviteOpen(false)}
+        title="دعوت مربی به باشگاه"
+        description="لینک دعوت به شماره تلفن واردشده پیامک می‌شود."
+        footer={
+          <Button
+            label="ارسال دعوت‌نامه"
+            fullWidth
+            loading={inviteCoach.isPending}
+            onPress={() => inviteCoach.mutate()}
+          />
+        }
+      >
+        <View style={{ gap: theme.spacing.md }}>
+          <Input
+            label="شماره موبایل مربی"
+            placeholder="09123456789"
+            value={invitePhone}
+            onChangeText={(val) => setInvitePhone(toAsciiDigits(val).replace(/[^\d+]/g, "").slice(0, 13))}
+            keyboardType="phone-pad"
+            numeric
+            required
+          />
+          <FieldError message={inviteError} />
+        </View>
+      </Sheet>
     </AppScreen>
   );
 }
