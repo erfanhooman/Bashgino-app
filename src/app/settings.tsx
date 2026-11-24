@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { Building2, KeyRound, Lock, LogOut, Moon, Smartphone, Sun, UserCheck } from "lucide-react-native";
+import { Building2, HelpCircle, KeyRound, Lock, LogOut, Moon, Smartphone, Sun, UserCheck } from "lucide-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -367,6 +367,13 @@ export default function SettingsScreen() {
               variant="outline"
               size="sm"
               onPress={() => router.push("/terms")}
+            />
+            <Button
+              label="پشتیبانی و تیکت‌ها"
+              variant="outline"
+              size="sm"
+              icon={HelpCircle}
+              onPress={() => router.push("/support" as never)}
             />
           </Card>
 

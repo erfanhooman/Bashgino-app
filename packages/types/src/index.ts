@@ -632,3 +632,32 @@ export interface ApiErrorBody {
   field_errors?: FieldErrors;
   [key: string]: unknown;
 }
+
+// ── Support ─────────────────────────────────────────────────────────────────
+
+export type SupportTicketStatus = "OPEN" | "IN_PROGRESS" | "WAITING_ON_USER" | "RESOLVED" | "CLOSED";
+
+export interface SupportTicketMessage {
+  id: string;
+  sender_type: "USER" | "SUPPORT" | "SYSTEM";
+  sender_name: string;
+  body: string;
+  created_at: string;
+}
+
+export interface SupportTicketSummary {
+  id: string;
+  ticket_number: string;
+  subject: string;
+  status: SupportTicketStatus;
+  priority: "LOW" | "NORMAL" | "HIGH" | "URGENT";
+  last_message: string;
+  last_message_at: string | null;
+  created_at: string;
+  assigned_to: string | null;
+}
+
+export interface SupportTicketDetail extends SupportTicketSummary {
+  messages: SupportTicketMessage[];
+  closed_at: string | null;
+}

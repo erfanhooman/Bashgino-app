@@ -28,6 +28,8 @@ import type {
   PersonalRecord,
   PlanTemplate,
   ProgressPhoto,
+  SupportTicketDetail,
+  SupportTicketSummary,
   TodayWorkout,
   TrainingPlan,
   User,
@@ -650,6 +652,40 @@ export function getTerms() {
     content: string;
     sections?: { title: string; body: string }[];
   }>(`${V1}/auth/terms/`, { anonymous: true });
+}
+
+// ── Support ─────────────────────────────────────────────────────────────────
+
+export function getSupportTickets(): Promise<SupportTicketSummary[]> {
+  return apiRequest<SupportTicketSummary[]>(`${V1}/support/tickets/`);
+}
+
+export function createSupportTicket(payload: {
+  subject: string;
+  message: string;
+  priority?: string;
+}): Promise<SupportTicketDetail> {
+  return apiRequest<SupportTicketDetail>(`${V1}/support/tickets/`, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function getSupportTicket(id: string): Promise<SupportTicketDetail> {
+  return apiRequest<SupportTicketDetail>(`${V1}/support/tickets/${id}/`);
+}
+
+export function replySupportTicket(id: string, message: string): Promise<SupportTicketDetail> {
+  return apiRequest<SupportTicketDetail>(`${V1}/support/tickets/${id}/messages/`, {
+    method: "POST",
+    body: { message },
+  });
+}
+
+export function closeSupportTicket(id: string): Promise<SupportTicketDetail> {
+  return apiRequest<SupportTicketDetail>(`${V1}/support/tickets/${id}/close/`, {
+    method: "POST",
+  });
 }
 
 // ── Uploads ─────────────────────────────────────────────────────────────────
