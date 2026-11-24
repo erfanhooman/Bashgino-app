@@ -37,6 +37,9 @@ export default function SettingsScreen() {
   const user = useSession((state) => state.user);
   const workspaces = useSession((state) => state.workspaces);
   const activeOrg = useSession((state) => state.activeOrg);
+  const canManageBilling =
+    activeOrg?.role === "ORG_ADMIN" ||
+    (activeOrg?.role === "COACH" && activeOrg?.organization_type === "SOLO_STUDIO");
   const setActiveOrg = useSession((state) => state.setActiveOrg);
   const refreshUser = useSession((state) => state.refreshUser);
   const reloadWorkspaces = useSession((state) => state.reloadWorkspaces);
@@ -326,12 +329,14 @@ export default function SettingsScreen() {
             </Card>
           ) : null}
 
-          <Button
-            label="مدیریت طرح و اشتراک‌ها"
-            variant="outline"
-            icon={CreditCard}
-            onPress={() => router.push("/billing")}
-          />
+          {canManageBilling ? (
+            <Button
+              label="مدیریت طرح و اشتراک‌ها"
+              variant="outline"
+              icon={CreditCard}
+              onPress={() => router.push("/billing")}
+            />
+          ) : null}
         </View>
       )}
 

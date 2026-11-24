@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { ArrowRight, Check, CreditCard, Sparkles, Zap } from "lucide-react-native";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Linking, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -13,7 +13,7 @@ import { SegmentedTabs } from "@/components/ui/tabs";
 import { AppText, PageTitle } from "@/components/ui/text";
 import { ApiError } from "@/services/api/client";
 import * as api from "@/services/api/endpoints";
-import { useOrgId } from "@/store/session";
+import { useOrgId, useSession } from "@/store/session";
 import { useTheme } from "@/theme";
 import { formatJalaliDate, toPersianDigits } from "@bashgino/domain";
 import type { BillingPlan } from "@bashgino/types";
@@ -36,20 +36,32 @@ export default function BillingScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const orgId = useOrgId();
+  const activeOrg = useSession((state) => state.activeOrg);
   const { show } = useSnackbar();
+
+  const canManageBilling =
+    activeOrg?.role === "ORG_ADMIN" ||
+    (activeOrg?.role === "COACH" && activeOrg?.organization_type === "SOLO_STUDIO");
 
   const [duration, setDuration] = useState("1");
   const [selectedPlan, setSelectedPlan] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (activeOrg && !canManageBilling) {
+      router.back();
+    }
+  }, [activeOrg, canManageBilling]);
+
   const subQuery = useQuery({
     queryKey: ["workspace-subscription", orgId],
     queryFn: () => api.getSubscription(orgId),
-    enabled: Boolean(orgId),
+    enabled: Boolean(orgId) && canManageBilling,
   });
 
   const plansQuery = useQuery({
     queryKey: ["billing-plans"],
     queryFn: () => api.getBillingPlans(),
+    enabled: canManageBilling,
   });
 
   const subscription = subQuery.data;
@@ -77,6 +89,30 @@ export default function BillingScreen() {
       setSelectedPlan(null);
     },
   });
+
+  if (activeOrg && !canManageBilling) {
+    return (
+      <View
+        style={{
+          flex: 1,
+          backgroundColor: theme.colors.bg,
+          justifyContent: "center",
+          alignItems: "center",
+          padding: theme.spacing.xl,
+        }}
+      >
+        <Card style={{ gap: 12, alignItems: "center", padding: 24, width: "100%" }}>
+          <AppText variant="subtitle" weight="bold">
+            دسترسی محدود
+          </AppText>
+          <AppText variant="caption" tone="secondary" style={{ textAlign: "center" }}>
+            تنها مدیر یا مالک باشگاه امکان مشاهده و مدیریت اشتراک و پلن‌ها را دارد.
+          </AppText>
+          <Button label="بازگشت" variant="outline" onPress={() => router.back()} />
+        </Card>
+      </View>
+    );
+  }
 
   const discountRate = DURATION_DISCOUNTS[duration] ?? 0;
   const monthsMultiplier = parseInt(duration, 10) || 1;
