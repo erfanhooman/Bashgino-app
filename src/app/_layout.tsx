@@ -7,7 +7,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { SnackbarProvider } from "@/components/ui/overlay";
-import { queryClient } from "@/services/query";
+import { queryClient, setupAppStatePlanRefresh } from "@/services/query";
 import { useSession } from "@/store/session";
 import { ThemeProvider, useThemeMode } from "@/theme";
 import { useAppFonts } from "@/theme/fonts";
@@ -66,6 +66,13 @@ export default function RootLayout() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  useEffect(() => {
+    const subscription = setupAppStatePlanRefresh(queryClient);
+    return () => {
+      subscription.remove();
+    };
+  }, []);
 
   const ready = fontsLoaded && status !== "booting";
 
