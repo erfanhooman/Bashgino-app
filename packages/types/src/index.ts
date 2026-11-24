@@ -43,6 +43,8 @@ export interface User {
   last_login_at: string | null;
   created_at: string;
   profile: UserProfile | null;
+  bio?: string | null;
+  avatar_url?: string | null;
 }
 
 export interface Organization {

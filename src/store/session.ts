@@ -40,6 +40,8 @@ interface SessionState {
   login: (username: string, password: string) => Promise<LoginResponse>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
+  updateUser: (updatedUser: Partial<User>) => void;
+  updateMe: (payload: Record<string, unknown>) => Promise<User>;
   setActiveOrg: (orgId: string) => Promise<void>;
   reloadWorkspaces: () => Promise<void>;
 }
@@ -153,6 +155,40 @@ export const useSession = create<SessionState>((set, get) => ({
   refreshUser: async () => {
     const me = await api.getMe();
     set({ user: me });
+  },
+
+  updateUser: (updatedUser: Partial<User>) => {
+    const current = get().user;
+    if (!current) return;
+    set({
+      user: {
+        ...current,
+        ...updatedUser,
+        profile: {
+          ...current.profile,
+          ...(updatedUser.profile || {}),
+          ...(updatedUser.bio !== undefined ? { bio: updatedUser.bio } : {}),
+          ...(updatedUser.avatar_url !== undefined ? { avatar_url: updatedUser.avatar_url } : {}),
+        },
+      },
+    });
+  },
+
+  updateMe: async (payload: Record<string, unknown>) => {
+    const updated = await api.updateMe(payload);
+    const current = get().user;
+    const merged: User = {
+      ...(current ?? ({} as User)),
+      ...updated,
+      profile: {
+        ...(current?.profile ?? {}),
+        ...(updated.profile ?? {}),
+        ...(updated.bio !== undefined ? { bio: updated.bio } : {}),
+        ...(updated.avatar_url !== undefined ? { avatar_url: updated.avatar_url } : {}),
+      },
+    };
+    set({ user: merged });
+    return merged;
   },
 
   setActiveOrg: async (orgId) => {

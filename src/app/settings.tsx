@@ -38,7 +38,7 @@ export default function SettingsScreen() {
   const workspaces = useSession((state) => state.workspaces);
   const activeOrg = useSession((state) => state.activeOrg);
   const setActiveOrg = useSession((state) => state.setActiveOrg);
-  const refreshUser = useSession((state) => state.refreshUser);
+  const updateMe = useSession((state) => state.updateMe);
   const reloadWorkspaces = useSession((state) => state.reloadWorkspaces);
   const logout = useSession((state) => state.logout);
 
@@ -48,6 +48,7 @@ export default function SettingsScreen() {
   // Profile State
   const [fullName, setFullName] = useState(user?.full_name ?? "");
   const [email, setEmail] = useState(user?.email ?? "");
+  const [bio, setBio] = useState(user?.profile?.bio ?? user?.bio ?? "");
   const [profileError, setProfileError] = useState<string | null>(null);
 
   // Security State
@@ -64,12 +65,15 @@ export default function SettingsScreen() {
 
   const saveProfile = useMutation({
     mutationFn: () =>
-      api.updateMe({
+      updateMe({
         full_name: fullName.trim(),
         email: email.trim() || null,
+        bio: bio.trim(),
       }),
-    onSuccess: async () => {
-      await refreshUser();
+    onSuccess: (updatedUser) => {
+      setFullName(updatedUser.full_name ?? "");
+      setEmail(updatedUser.email ?? "");
+      setBio(updatedUser.profile?.bio ?? updatedUser.bio ?? "");
       setProfileError(null);
       show("پروفایل با موفقیت ذخیره شد.", "success");
     },
@@ -134,7 +138,11 @@ export default function SettingsScreen() {
 
       {/* User Header */}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-        <Avatar name={user?.full_name ?? "?"} size={52} />
+        <Avatar
+          name={user?.full_name ?? "?"}
+          url={user?.profile?.avatar_url ?? user?.avatar_url ?? null}
+          size={52}
+        />
         <View style={{ flex: 1 }}>
           <AppText variant="title" numberOfLines={1}>
             {user?.full_name ?? "کاربر"}
@@ -180,6 +188,15 @@ export default function SettingsScreen() {
             placeholder="example@mail.com"
             keyboardType="email-address"
             autoCapitalize="none"
+          />
+
+          <Input
+            label="درباره من (بیوگرافی)"
+            value={bio}
+            onChangeText={setBio}
+            placeholder="درباره خود، تخصص یا علاقه‌مندی‌ها..."
+            multiline
+            numberOfLines={3}
           />
 
           <Input

@@ -117,7 +117,11 @@ export function AppHeader({ title }: { title?: string }) {
           onPress={() => setAccountOpen(true)}
           hitSlop={8}
         >
-          <Avatar name={user?.full_name ?? "?"} size={32} />
+          <Avatar
+            name={user?.full_name ?? "?"}
+            url={user?.profile?.avatar_url ?? user?.avatar_url ?? null}
+            size={32}
+          />
         </Pressable>
       </View>
 
