@@ -540,7 +540,7 @@ export function createCustomExercise(
 // These run before a session exists, so they opt out of the Authorization header
 // (`anonymous`) and must not carry a tenant id.
 
-export function register(payload: {
+export async function register(payload: {
   full_name: string;
   phone_number?: string;
   email?: string;
@@ -554,7 +554,7 @@ export function register(payload: {
   terms_accepted: true;
   terms_version?: string;
 }): Promise<LoginResponse> {
-  return apiRequest<LoginResponse>(`${V1}/auth/register/`, {
+  const body = await apiRequest<LoginResponse>(`${V1}/auth/register/`, {
     method: "POST",
     anonymous: true,
     body: {
@@ -562,6 +562,10 @@ export function register(payload: {
       password_confirm: payload.password_confirm ?? payload.password,
     },
   });
+  if (body.access_token) {
+    await saveTokens(body.access_token, body.refresh_token ?? null);
+  }
+  return body;
 }
 
 export function getSpaceDetailsSchema(language: "fa" | "en" = "fa") {

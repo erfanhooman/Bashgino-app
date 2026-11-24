@@ -28,6 +28,7 @@ function RootNavigator() {
       >
         <Stack.Screen name="index" />
         <Stack.Screen name="login" options={{ animation: "fade" }} />
+        <Stack.Screen name="register" options={{ animation: "slide_from_left" }} />
         <Stack.Screen name="forgot-password" options={{ animation: "slide_from_left" }} />
         <Stack.Screen name="invite/[token]" options={{ animation: "slide_from_left" }} />
         <Stack.Screen name="terms" options={{ animation: "slide_from_left" }} />
