@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react-native";
 import { useEffect, useMemo, useState } from "react";
-import { ScrollView, View } from "react-native";
+import { ScrollView, TextInput, View } from "react-native";
 import { Image } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { randomUUID } from "expo-crypto";
@@ -133,6 +133,7 @@ function SessionRunner({
           restSeconds: exercise.rest_interval_seconds ?? 0,
           instructions: exercise.coach_instructions ?? "",
           weightKg: exercise.target_weight_kg ?? null,
+          previousWeightKg: exercise.previous_actual_weight_kg ?? null,
         })),
     // The artwork map arrives after the first render; rebuilding the list is
     // safe because `createSession` only reads it on mount.
@@ -377,6 +378,9 @@ function SessionRunner({
                   {currentExercise.weightKg ? (
                     <MetaChip label={`${toPersianDigits(currentExercise.weightKg)} کیلوگرم`} />
                   ) : null}
+                  {currentExercise.previousWeightKg ? (
+                    <MetaChip label={`سری قبل: ${toPersianDigits(currentExercise.previousWeightKg)} کیلوگرم`} />
+                  ) : null}
                   {currentExercise.restSeconds ? (
                     <MetaChip label={`استراحت ${formatRest(currentExercise.restSeconds)}`} />
                   ) : null}
@@ -400,16 +404,61 @@ function SessionRunner({
                   <Button label="از نو" variant="ghost" onPress={machine.resetTimer} style={{ flex: 1 }} />
                 </View>
               ) : (
-                <Card style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                  <AppText variant="body" weight="medium">
-                    تکرار انجام‌شده
-                  </AppText>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <IconButton icon={Minus} label="کاهش تکرار" onPress={() => machine.adjustReps(-1)} />
-                    <AppText variant="title" numeric style={{ minWidth: 34, textAlign: "center" }}>
-                      {toPersianDigits(machine.currentReps)}
+                <Card style={{ gap: 12 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                    <AppText variant="body" weight="medium">
+                      تکرار انجام‌شده
                     </AppText>
-                    <IconButton icon={Plus} label="افزایش تکرار" onPress={() => machine.adjustReps(1)} />
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                      <IconButton icon={Minus} label="کاهش تکرار" onPress={() => machine.adjustReps(-1)} />
+                      <AppText variant="title" numeric style={{ minWidth: 34, textAlign: "center" }}>
+                        {toPersianDigits(machine.currentReps)}
+                      </AppText>
+                      <IconButton icon={Plus} label="افزایش تکرار" onPress={() => machine.adjustReps(1)} />
+                    </View>
+                  </View>
+
+                  <View style={{ height: 1, backgroundColor: theme.colors.border }} />
+
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                    <View style={{ gap: 2 }}>
+                      <AppText variant="body" weight="medium">
+                        وزن (کیلوگرم)
+                      </AppText>
+                      {currentExercise.previousWeightKg ? (
+                        <AppText variant="caption" tone="muted">
+                          سری قبل: {toPersianDigits(currentExercise.previousWeightKg)} کیلوگرم
+                        </AppText>
+                      ) : null}
+                    </View>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <IconButton icon={Minus} label="کاهش وزن" onPress={() => machine.adjustWeight(-2.5)} />
+                      <TextInput
+                        value={machine.currentWeight > 0 ? String(machine.currentWeight) : ""}
+                        onChangeText={(text) => {
+                          const cleaned = text.replace(/[^0-9.]/g, "");
+                          const num = parseFloat(cleaned);
+                          machine.setWeight(isNaN(num) ? 0 : num);
+                        }}
+                        keyboardType="decimal-pad"
+                        placeholder="۰"
+                        placeholderTextColor={theme.colors.textMuted}
+                        style={{
+                          minWidth: 54,
+                          height: 38,
+                          borderRadius: theme.radius.md,
+                          borderWidth: 1,
+                          borderColor: theme.colors.borderStrong,
+                          backgroundColor: theme.colors.surface,
+                          color: theme.colors.text,
+                          textAlign: "center",
+                          fontWeight: "700",
+                          fontSize: 16,
+                          paddingHorizontal: 8,
+                        }}
+                      />
+                      <IconButton icon={Plus} label="افزایش وزن" onPress={() => machine.adjustWeight(2.5)} />
+                    </View>
                   </View>
                 </Card>
               )}

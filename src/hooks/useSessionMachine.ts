@@ -6,6 +6,7 @@ import {
   createSession,
   currentExerciseOf,
   currentRepsOf,
+  currentWeightOf,
   currentStepOf,
   elapsedSecondsOf,
   firstStepIndexOf,
@@ -51,6 +52,8 @@ export function useSessionMachine(exercises: FlowExercise[]) {
   const skipRest = useCallback(() => dispatch({ type: "skipRest" }), []);
   const addRest = useCallback((seconds: number) => dispatch({ type: "addRest", seconds }), []);
   const adjustReps = useCallback((delta: number) => dispatch({ type: "adjustReps", delta }), []);
+  const adjustWeight = useCallback((delta: number) => dispatch({ type: "adjustWeight", delta }), []);
+  const setWeight = useCallback((weight: number) => dispatch({ type: "setWeight", weight }), []);
   const toggleTimer = useCallback(() => dispatch({ type: "toggleTimer" }), []);
   const resetTimer = useCallback(() => dispatch({ type: "resetTimer" }), []);
   const finish = useCallback(() => dispatch({ type: "finish" }), []);
@@ -75,6 +78,7 @@ export function useSessionMachine(exercises: FlowExercise[]) {
     nextExercise,
     isTimed: Boolean(currentExercise?.durationSeconds),
     currentReps: currentRepsOf(state),
+    currentWeight: currentWeightOf(state, exercises),
     completedCount: completedCountOf(state),
     progress: progressOf(state),
     elapsedSeconds: elapsedSecondsOf(state, now),
@@ -86,6 +90,8 @@ export function useSessionMachine(exercises: FlowExercise[]) {
     skipRest,
     addRest,
     adjustReps,
+    adjustWeight,
+    setWeight,
     toggleTimer,
     resetTimer,
     finish,

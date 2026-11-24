@@ -27,6 +27,7 @@ export interface FlowExercise {
   restSeconds: number;
   instructions: string;
   weightKg: number | null;
+  previousWeightKg?: number | null;
 }
 
 export interface FlowStep {
@@ -42,6 +43,7 @@ export interface SessionState {
   phase: SessionPhase;
   completed: Record<string, true>;
   reps: Record<string, number>;
+  weights: Record<string, number>;
   restRemaining: number;
   restTotal: number;
   workRemaining: number;
@@ -57,6 +59,8 @@ export type SessionAction =
   | { type: "skipRest" }
   | { type: "addRest"; seconds: number }
   | { type: "adjustReps"; delta: number }
+  | { type: "adjustWeight"; delta: number }
+  | { type: "setWeight"; weight: number }
   | { type: "toggleTimer" }
   | { type: "resetTimer" }
   | { type: "jumpTo"; index: number }
@@ -94,8 +98,11 @@ export function firstStepIndexOf(steps: FlowStep[], exerciseIndex: number): numb
 export function createSession(exercises: FlowExercise[], startedAt?: string): SessionState {
   const steps = buildSteps(exercises);
   const reps: Record<string, number> = {};
+  const weights: Record<string, number> = {};
   for (const step of steps) {
-    reps[stepKey(step)] = repsFromTarget(exercises[step.exerciseIndex]?.reps);
+    const ex = exercises[step.exerciseIndex];
+    reps[stepKey(step)] = repsFromTarget(ex?.reps);
+    weights[stepKey(step)] = ex?.weightKg ?? ex?.previousWeightKg ?? 0;
   }
   const first = exercises[0];
   const firstDuration = first?.durationSeconds ?? null;
@@ -105,6 +112,7 @@ export function createSession(exercises: FlowExercise[], startedAt?: string): Se
     phase: steps.length ? "work" : "finish",
     completed: {},
     reps,
+    weights,
     restRemaining: 0,
     restTotal: 0,
     workRemaining: firstDuration ?? 0,
@@ -203,6 +211,21 @@ export function sessionReducer(
       return { ...state, reps: { ...state.reps, [key]: value } };
     }
 
+    case "adjustWeight": {
+      if (!current) return state;
+      const key = stepKey(current);
+      const cur = state.weights ? (state.weights[key] ?? 0) : 0;
+      const value = Math.min(999, Math.max(0, Math.round((cur + action.delta) * 10) / 10));
+      return { ...state, weights: { ...(state.weights ?? {}), [key]: value } };
+    }
+
+    case "setWeight": {
+      if (!current) return state;
+      const key = stepKey(current);
+      const value = Math.min(999, Math.max(0, Math.round(action.weight * 10) / 10));
+      return { ...state, weights: { ...(state.weights ?? {}), [key]: value } };
+    }
+
     case "toggleTimer": {
       if (!isTimed) return state;
       if (state.workRemaining <= 0) {
@@ -257,6 +280,20 @@ export function currentRepsOf(state: SessionState): number {
   return step ? state.reps[stepKey(step)] ?? 10 : 10;
 }
 
+export function currentWeightOf(state: SessionState, exercises?: FlowExercise[]): number {
+  const step = currentStepOf(state);
+  if (!step) return 0;
+  const key = stepKey(step);
+  if (state.weights && state.weights[key] !== undefined) {
+    return state.weights[key];
+  }
+  if (exercises) {
+    const ex = exercises[step.exerciseIndex];
+    return ex?.weightKg ?? ex?.previousWeightKg ?? 0;
+  }
+  return 0;
+}
+
 /** Seconds since the session started — the header clock. */
 export function elapsedSecondsOf(state: SessionState, now: number = Date.now()): number {
   const started = new Date(state.startedAt).getTime();
@@ -285,11 +322,15 @@ export function buildSessionLog(state: SessionState, exercises: FlowExercise[]):
     .map((step) => {
       const exercise = exercises[step.exerciseIndex];
       const timed = Boolean(exercise?.durationSeconds);
+      const setWeight = state.weights ? state.weights[stepKey(step)] : undefined;
       return {
         exercise_id: exercise?.exerciseId ?? "",
         set_number: step.setNumber,
         actual_reps: timed ? null : state.reps[stepKey(step)] ?? null,
-        actual_weight_kg: exercise?.weightKg ?? null,
+        actual_weight_kg:
+          setWeight !== undefined && setWeight !== null
+            ? setWeight
+            : exercise?.weightKg ?? null,
         actual_duration_seconds: timed ? exercise?.durationSeconds ?? null : null,
         is_completed: true as const,
       };

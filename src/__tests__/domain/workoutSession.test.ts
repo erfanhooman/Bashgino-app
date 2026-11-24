@@ -4,6 +4,7 @@ import {
   createSession,
   currentExerciseOf,
   currentRepsOf,
+  currentWeightOf,
   firstStepIndexOf,
   progressOf,
   repsFromTarget,
@@ -150,5 +151,40 @@ describe("workout session machine", () => {
 
   it("uses a stable key per step", () => {
     expect(stepKey({ exerciseIndex: 1, setNumber: 3 })).toBe("1:3");
+  });
+
+  it("initializes weights from target weight or previous weight", () => {
+    const exercises = [
+      exercise({ weightKg: 70 }),
+      exercise({ exerciseId: "ex-2", weightKg: null, previousWeightKg: 85 }),
+    ];
+    const state = createSession(exercises);
+    expect(state.weights[stepKey({ exerciseIndex: 0, setNumber: 1 })]).toBe(70);
+    expect(state.weights[stepKey({ exerciseIndex: 1, setNumber: 1 })]).toBe(85);
+  });
+
+  it("adjusts weight and logs actual weight accurately", () => {
+    const exercises = [exercise({ targetSets: 2, weightKg: 60, restSeconds: 0 })];
+    let state = createSession(exercises);
+    expect(currentWeightOf(state, exercises)).toBe(60);
+
+    // Adjust weight on set 1 (+5kg)
+    state = run(state, [{ type: "adjustWeight", delta: 5 }], exercises);
+    expect(currentWeightOf(state, exercises)).toBe(65);
+
+    // Confirm set 1
+    state = run(state, [{ type: "confirm" }], exercises);
+
+    // Set weight explicitly on set 2
+    state = run(state, [{ type: "setWeight", weight: 70 }], exercises);
+    expect(currentWeightOf(state, exercises)).toBe(70);
+
+    // Confirm set 2
+    state = run(state, [{ type: "confirm" }], exercises);
+
+    const log = buildSessionLog(state, exercises);
+    expect(log).toHaveLength(2);
+    expect(log[0]).toMatchObject({ set_number: 1, actual_weight_kg: 65 });
+    expect(log[1]).toMatchObject({ set_number: 2, actual_weight_kg: 70 });
   });
 });
