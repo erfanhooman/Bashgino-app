@@ -199,9 +199,19 @@ export function archiveClient(orgId: string, clientId: string) {
   return apiRequest(`${V1}/clients/${clientId}/archive/`, { method: "POST", orgId });
 }
 
-export function getInvitations(orgId: string, status?: string): Promise<Invitation[]> {
-  const query = status ? `?status=${encodeURIComponent(status)}` : "";
-  return apiRequest<Invitation[]>(`${V1}/invitations/${query}`, { orgId });
+export function getInvitations(
+  orgId: string,
+  filter?: string | { status?: string; role?: string }
+): Promise<Invitation[]> {
+  if (typeof filter === "string") {
+    const query = filter ? `?status=${encodeURIComponent(filter)}` : "";
+    return apiRequest<Invitation[]>(`${V1}/invitations/${query}`, { orgId });
+  }
+  const query = new URLSearchParams();
+  if (filter?.status) query.set("status", filter.status);
+  if (filter?.role) query.set("role", filter.role);
+  const qs = query.toString() ? `?${query.toString()}` : "";
+  return apiRequest<Invitation[]>(`${V1}/organizations/invitations/${qs}`, { orgId });
 }
 
 export function inviteUser(orgId: string, payload: { phone_number: string; role: string; assigned_coach_id?: string }) {
