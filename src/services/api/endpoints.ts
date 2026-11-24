@@ -6,6 +6,9 @@
  */
 import type {
   AppNotification,
+  BillingDuration,
+  BillingInfo,
+  BillingPlan,
   BodyMeasurement,
   ClientDetail,
   ClientProfile,
@@ -731,5 +734,32 @@ export function uploadAvatar(uri: string, mimeType = "image/jpeg") {
   return apiRequest<{ avatar_url?: string }>(`${V1}/users/me/avatar/`, {
     method: "POST",
     body: form,
+  });
+}
+
+// ── Billing & Subscriptions ─────────────────────────────────────────────────
+
+export function getBillingPlans() {
+  return apiRequest<{
+    plans: BillingPlan[];
+    durations?: BillingDuration[];
+    currency?: string;
+  }>(`${V1}/billing/plans/`);
+}
+
+export function getSubscription(orgId?: string | null): Promise<BillingInfo> {
+  return apiRequest<BillingInfo>(`${V1}/billing/subscription/`, { orgId });
+}
+
+export function checkoutPlan(
+  planSlug: string,
+  durationMonths = 1,
+): Promise<{
+  order: unknown;
+  payment: { payment_url?: string; gateway_url?: string; redirect_url?: string };
+}> {
+  return apiRequest(`${V1}/billing/checkout/`, {
+    method: "POST",
+    body: { plan_slug: planSlug, duration_months: durationMonths },
   });
 }

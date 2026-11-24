@@ -661,3 +661,38 @@ export interface SupportTicketDetail extends SupportTicketSummary {
   messages: SupportTicketMessage[];
   closed_at: string | null;
 }
+
+// ── Billing & Subscriptions ─────────────────────────────────────────────────
+
+export interface BillingPlan {
+  slug: string;
+  name_fa: string;
+  name_en: string;
+  description_fa: string;
+  description_en: string;
+  monthly_price: number;
+  currency: string;
+  maximum_users: number | null;
+  is_unlimited: boolean;
+  is_trial: boolean;
+  features?: string[];
+}
+
+export interface BillingDuration {
+  months: number;
+  discount_percent: number;
+  label_fa: string;
+}
+
+export interface BillingInfo {
+  state?: string;
+  status: string | null;
+  is_active: boolean;
+  is_trial: boolean;
+  plan: BillingPlan | null;
+  starts_at: string | null;
+  ends_at: string | null;
+  days_remaining: number;
+  seats_used?: number;
+  seats_limit?: number;
+}

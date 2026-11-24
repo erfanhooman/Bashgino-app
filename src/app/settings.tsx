@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { Building2, HelpCircle, KeyRound, Lock, LogOut, Moon, Smartphone, Sun, UserCheck } from "lucide-react-native";
+import { Building2, CreditCard, HelpCircle, KeyRound, Lock, LogOut, Moon, Smartphone, Sun, UserCheck } from "lucide-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -325,6 +325,13 @@ export default function SettingsScreen() {
               />
             </Card>
           ) : null}
+
+          <Button
+            label="مدیریت طرح و اشتراک‌ها"
+            variant="outline"
+            icon={CreditCard}
+            onPress={() => router.push("/billing")}
+          />
         </View>
       )}
 
