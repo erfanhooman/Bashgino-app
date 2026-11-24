@@ -6,7 +6,8 @@
  * dashboards need. Client state (session, draft edits) stays in Zustand or local
  * component state — never duplicated here.
  */
-import { QueryClient } from "@tanstack/react-query";
+import { focusManager, QueryClient } from "@tanstack/react-query";
+import { AppState, type AppStateStatus, Platform } from "react-native";
 
 import { ApiError } from "@/services/api/client";
 
@@ -52,3 +53,51 @@ export const qk = {
   nutritionPlan: (orgId: string | null, id: string) => ["nutrition-plan", orgId, id] as const,
   customExercises: (orgId: string | null) => ["custom-exercises", orgId] as const,
 } as const;
+
+/** Query keys that represent active workout, schedule, and plan states */
+export const PLAN_QUERY_KEYS = [
+  "today",
+  "schedule",
+  "training-plans",
+  "workout-day",
+  "plan-templates",
+  "plan-template",
+  "dashboard",
+] as const;
+
+export type PlanQueryKey = (typeof PLAN_QUERY_KEYS)[number];
+
+/**
+ * Invalidate and refetch all active workout and plan queries across the app.
+ * Called when the app transitions to active foreground state or when plans are assigned/modified.
+ */
+export async function invalidatePlanQueries(client: QueryClient = queryClient) {
+  return Promise.all(
+    PLAN_QUERY_KEYS.map((key) =>
+      client.invalidateQueries({
+        queryKey: [key],
+        refetchType: "active",
+      })
+    )
+  );
+}
+
+/**
+ * Sets up an AppState listener that automatically invalidates and refetches active plan queries
+ * whenever the app state transitions from background/inactive to active.
+ */
+export function setupAppStatePlanRefresh(client: QueryClient = queryClient) {
+  let previousState: string = AppState.currentState ?? "unknown";
+
+  const subscription = AppState.addEventListener("change", (nextState: AppStateStatus) => {
+    if (Platform.OS !== "web") {
+      focusManager.setFocused(nextState === "active");
+    }
+    if (previousState !== "active" && nextState === "active") {
+      void invalidatePlanQueries(client);
+    }
+    previousState = nextState;
+  });
+
+  return subscription;
+}
