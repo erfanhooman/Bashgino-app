@@ -1,6 +1,6 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { Building2, CreditCard, HelpCircle, KeyRound, Lock, LogOut, Moon, Smartphone, Sun, UserCheck } from "lucide-react-native";
+import { Building2, CreditCard, HelpCircle, KeyRound, Lock, LogOut, Moon, Smartphone, Sun, UserCheck, Zap } from "lucide-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -8,6 +8,7 @@ import { AppScreen } from "@/components/AppScreen";
 import { Brand } from "@/components/Brand";
 import { Button } from "@/components/ui/button";
 import { FieldError, Input, PasswordMeter } from "@/components/ui/form";
+import { SkeletonCard, StatTile } from "@/components/ui/layout";
 import { Dialog, useSnackbar } from "@/components/ui/overlay";
 import { Avatar, Badge, Card, Divider, SectionHeader } from "@/components/ui/surface";
 import { SegmentedTabs } from "@/components/ui/tabs";
@@ -16,7 +17,7 @@ import { ApiError } from "@/services/api/client";
 import * as api from "@/services/api/endpoints";
 import { useSession } from "@/store/session";
 import { useTheme, useThemeMode, type ThemeMode } from "@/theme";
-import { assessPassword } from "@bashgino/domain";
+import { assessPassword, formatJalaliDate, toPersianDigits } from "@bashgino/domain";
 
 type SettingsTab = "profile" | "security" | "spaces" | "appearance";
 
@@ -59,6 +60,12 @@ export default function SettingsScreen() {
   // Space Details State (Admin/Coach)
   const [spaceName, setSpaceName] = useState(activeOrg?.name ?? "");
   const [spaceError, setSpaceError] = useState<string | null>(null);
+
+  const subQuery = useQuery({
+    queryKey: ["workspace-subscription", activeOrg?.id],
+    queryFn: () => (activeOrg?.id ? api.getSubscription(activeOrg.id) : null),
+    enabled: Boolean(activeOrg?.id),
+  });
 
   const assessment = assessPassword(newPassword);
 
@@ -159,7 +166,8 @@ export default function SettingsScreen() {
 
       {/* ── TAB 1: PROFILE ────────────────────────────────────────── */}
       {tab === "profile" && (
-        <Card style={{ gap: theme.spacing.md }}>
+        <View style={{ gap: theme.spacing.md }}>
+          <Card style={{ gap: theme.spacing.md }}>
           <SectionHeader
             title="اطلاعات حساب کاربری"
             icon={<UserCheck size={18} color={theme.colors.brandInk} strokeWidth={2} />}
@@ -199,6 +207,67 @@ export default function SettingsScreen() {
             size="md"
           />
         </Card>
+
+        {/* Subscription Status & Client Capacity in Profile View */}
+        {activeOrg?.id ? (
+          <Card style={{ gap: theme.spacing.md }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+              <SectionHeader
+                title="وضعیت اشتراک و ظرفیت"
+                icon={<Zap size={18} color={theme.colors.brandInk} strokeWidth={2} />}
+              />
+              {subQuery.data ? (
+                <Badge
+                  label={subQuery.data.is_active ? "فعال" : "منقضی شده"}
+                  tone={subQuery.data.is_active ? "success" : "warning"}
+                />
+              ) : null}
+            </View>
+            <Divider />
+            {subQuery.isLoading ? (
+              <SkeletonCard rows={2} />
+            ) : subQuery.data ? (
+              <View style={{ gap: theme.spacing.sm }}>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                  <AppText variant="body" weight="semibold">
+                    {subQuery.data.plan?.name_fa || subQuery.data.plan?.name_en || "طرح پایه"}
+                  </AppText>
+                  {subQuery.data.ends_at ? (
+                    <AppText variant="caption" tone="muted">
+                      انقضا: {formatJalaliDate(subQuery.data.ends_at, { format: "medium" })}
+                    </AppText>
+                  ) : null}
+                </View>
+                <View style={{ flexDirection: "row", gap: theme.spacing.sm }}>
+                  <StatTile
+                    label="اعتبار باقی‌مانده"
+                    value={`${toPersianDigits(Math.max(0, subQuery.data.days_remaining || 0))} روز`}
+                    tone="brand"
+                  />
+                  <StatTile
+                    label="ظرفیت شاگردان"
+                    value={
+                      subQuery.data.seats_limit
+                        ? `${toPersianDigits(subQuery.data.seats_used || 0)} از ${toPersianDigits(subQuery.data.seats_limit)}`
+                        : "نامحدود"
+                    }
+                  />
+                </View>
+              </View>
+            ) : (
+              <AppText variant="caption" tone="secondary">
+                اطلاعات اشتراک برای این فضا در دسترس نیست.
+              </AppText>
+            )}
+            <Button
+              label="مدیریت طرح و اشتراک‌ها"
+              variant="outline"
+              icon={CreditCard}
+              onPress={() => router.push("/billing")}
+            />
+          </Card>
+        ) : null}
+      </View>
       )}
 
       {/* ── TAB 2: SECURITY ───────────────────────────────────────── */}

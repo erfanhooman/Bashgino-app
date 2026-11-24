@@ -1,5 +1,5 @@
 import { router } from "expo-router";
-import { Bell, Building2, ChevronDown, LogOut, Settings, UserCog } from "lucide-react-native";
+import { Bell, Building2, ChevronDown, CreditCard, LogOut, Settings, UserCog } from "lucide-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -21,6 +21,9 @@ import { AppText } from "./ui/text";
  * bar's job). The workspace chip is the switch: on a phone there is no room for
  * a session in the middle of a header, and a manager moving between a gym and
  * their own desk needs one tap.
+ *
+ * Subscription status and capacity meters are intentionally kept out of the
+ * header chrome to avoid clutter, and are housed in Settings / Billing.
  */
 export function AppHeader({ title }: { title?: string }) {
   const theme = useTheme();
@@ -163,6 +166,11 @@ export function AppHeader({ title }: { title?: string }) {
             label: "تنظیمات حساب",
             icon: <Settings size={18} color={theme.colors.textSecondary} strokeWidth={2} />,
             onPress: () => router.push("/settings"),
+          },
+          {
+            label: "طرح و اشتراک",
+            icon: <CreditCard size={18} color={theme.colors.textSecondary} strokeWidth={2} />,
+            onPress: () => router.push("/billing"),
           },
           ...(activeOrg?.role === "ORG_ADMIN"
             ? [
