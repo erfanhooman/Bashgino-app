@@ -63,6 +63,13 @@ export interface ThemeColors {
   inverseText: string;
   inverseMuted: string;
 
+  // Muscle heatmap — theme-invariant because the panel is inverseSurface in
+  // both themes (the figure always renders on a dark plate).
+  heatPrimary: string;
+  heatSecondary: string;
+  heatSilhouette: string;
+  heatSeam: string;
+
   // Data visualisation
   chart1: string;
   chart2: string;
@@ -124,6 +131,11 @@ function buildColors(raw: RawColors): ThemeColors {
     inverseRaised: raw["color-inverse-raised"],
     inverseText: raw["color-inverse-text"],
     inverseMuted: raw["color-inverse-muted"],
+
+    heatPrimary: raw["color-heat-primary"],
+    heatSecondary: raw["color-heat-secondary"],
+    heatSilhouette: raw["color-heat-silhouette"],
+    heatSeam: raw["color-heat-seam"],
 
     chart1: raw["color-chart-1"],
     chart2: raw["color-chart-2"],

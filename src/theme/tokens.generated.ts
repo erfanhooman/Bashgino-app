@@ -5,9 +5,9 @@
  * Regenerate: npm run tokens:sync
  * Verified by: npm run tokens:check (fails when this file is stale)
  *
- * 47 colour tokens x 2 themes,
+ * 51 colour tokens x 2 themes,
  * 17 shared tokens (radius, space, type, motion).
- * 12 theme-invariant colours (intentionally dark surfaces).
+ * 16 theme-invariant colours (intentionally dark surfaces).
  */
 
 export const colorTokens = {
@@ -28,6 +28,10 @@ export const colorTokens = {
     "color-error-subtle": "#FEF2F2",
     "color-focus": "#B91C1C",
     "color-focus-rgb": "185 28 28",
+    "color-heat-primary": "#EF4444",
+    "color-heat-seam": "#111827",
+    "color-heat-secondary": "#F97316",
+    "color-heat-silhouette": "#1E2630",
     "color-info": "#1D4ED8",
     "color-info-border": "#BFDBFE",
     "color-info-subtle": "#EFF6FF",
@@ -77,6 +81,10 @@ export const colorTokens = {
     "color-error-subtle": "#2A1114",
     "color-focus": "#F87171",
     "color-focus-rgb": "248 113 113",
+    "color-heat-primary": "#EF4444",
+    "color-heat-seam": "#111827",
+    "color-heat-secondary": "#F97316",
+    "color-heat-silhouette": "#1E2630",
     "color-info": "#60A5FA",
     "color-info-border": "#1E3A8A",
     "color-info-subtle": "#101B33",

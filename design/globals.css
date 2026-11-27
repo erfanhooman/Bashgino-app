@@ -69,6 +69,12 @@
   --color-inverse-text: #F9FAFB;
   --color-inverse-muted: #CBD5E1;
 
+  /* Muscle heatmap — theme-invariant: the panel is inverse-surface in both themes */
+  --color-heat-primary: #EF4444;
+  --color-heat-secondary: #F97316;
+  --color-heat-silhouette: #1E2630;
+  --color-heat-seam: #111827;
+
   /* Data visualisation — brand-led but semantically neutral */
   --color-chart-1: #B91C1C;
   --color-chart-2: #1D4ED8;
