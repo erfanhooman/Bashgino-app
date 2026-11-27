@@ -37,6 +37,8 @@ export const qk = {
   dashboard: (orgId: string | null) => ["dashboard", orgId] as const,
   clients: (orgId: string | null) => ["clients", orgId] as const,
   client: (orgId: string | null, id: string) => ["client", orgId, id] as const,
+  clientSessions: (orgId: string | null, id: string) =>
+    ["client-workout-sessions", orgId, id] as const,
   planTemplates: (orgId: string | null) => ["plan-templates", orgId] as const,
   planTemplate: (orgId: string | null, id: string) => ["plan-template", orgId, id] as const,
   trainingPlans: (orgId: string | null) => ["training-plans", orgId] as const,
@@ -68,6 +70,24 @@ export const PLAN_QUERY_KEYS = [
 export type PlanQueryKey = (typeof PLAN_QUERY_KEYS)[number];
 
 /**
+ * Coach activity surfaces (card #52): the desk summary, the roster and any open
+ * dossier. Pull-to-refresh on the desk or a dossier invalidates all three so a
+ * badge cannot survive on one screen after it changed on another. The dossier
+ * key is a prefix, so every `qk.client(orgId, id)` entry is covered.
+ */
+export async function invalidateCoachActivity(
+  client: QueryClient = queryClient,
+  orgId: string | null = null,
+) {
+  if (!orgId) return;
+  return Promise.all([
+    client.invalidateQueries({ queryKey: qk.dashboard(orgId) }),
+    client.invalidateQueries({ queryKey: qk.clients(orgId) }),
+    client.invalidateQueries({ queryKey: ["client", orgId] }),
+  ]);
+}
+
+/**
  * Invalidate and refetch all active workout and plan queries across the app.
  * Called when the app transitions to active foreground state or when plans are assigned/modified.
  */
@@ -80,6 +100,23 @@ export async function invalidatePlanQueries(client: QueryClient = queryClient) {
       })
     )
   );
+}
+
+/**
+ * The trainee's session history (card #51 follow-up): a flushed outbox row is
+ * a new server-side session, so an open history screen must refetch now
+ * instead of showing the pre-flush list until its 30s staleTime expires.
+ * `qk.sessions` is the key behind `useWorkoutSessions`; nothing else changes.
+ */
+export async function invalidateSessionHistory(
+  orgId: string | null,
+  client: QueryClient = queryClient,
+) {
+  if (!orgId) return;
+  return client.invalidateQueries({
+    queryKey: qk.sessions(orgId),
+    refetchType: "active",
+  });
 }
 
 /**

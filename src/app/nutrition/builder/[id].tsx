@@ -376,6 +376,9 @@ export default function NutritionTemplateEditorScreen() {
               />
             </View>
           </View>
+          <AppText variant="caption" tone="muted">
+            این برنامه صرفاً توصیه ورزشی است و جایگزین توصیه پزشکی یا درمانی نیست.
+          </AppText>
         </View>
       </Sheet>
 

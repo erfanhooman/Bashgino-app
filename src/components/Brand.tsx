@@ -1,5 +1,5 @@
-import { Dumbbell } from "lucide-react-native";
 import { View } from "react-native";
+import { Path, Rect, Svg } from "react-native-svg";
 
 import { AppText } from "@/components/ui/text";
 import { useTheme } from "@/theme";
@@ -7,9 +7,9 @@ import { useTheme } from "@/theme";
 /**
  * Brand lockup.
  *
- * A dark-red tile with the dumbbell mark and the wordmark — the same
- * relationship the web's header uses. `inverse` renders it for photographic or
- * dark panels without inventing a second logo.
+ * The canonical Bashgino mark — a white barbell on the brand-red tile — and the
+ * wordmark, the same relationship the web header uses. `inverse` renders the
+ * wordmark for photographic or dark panels without inventing a second logo.
  */
 export function Brand({
   size = 44,
@@ -25,18 +25,16 @@ export function Brand({
   const theme = useTheme();
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-      <View
-        style={{
-          width: size,
-          height: size,
-          borderRadius: size * 0.28,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: inverse ? "rgba(255,255,255,0.16)" : theme.colors.primary,
-        }}
-      >
-        <Dumbbell size={size * 0.52} color={theme.colors.onPrimary} strokeWidth={2.2} />
-      </View>
+      <Svg width={size} height={size} viewBox="0 0 32 32">
+        <Rect width={32} height={32} rx={9} fill="#B91C1C" />
+        <Path
+          d="M9 11v10M23 11v10M5.5 13.5v5M26.5 13.5v5M9 16h14"
+          stroke="#FFFFFF"
+          strokeWidth={2.4}
+          strokeLinecap="round"
+          fill="none"
+        />
+      </Svg>
       {showWordmark ? (
         <View style={{ gap: 1 }}>
           <AppText variant="title" weight="extrabold" style={{ color: inverse ? theme.colors.inverseText : theme.colors.text }}>

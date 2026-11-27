@@ -187,6 +187,16 @@ export function toAsciiDigits(val: string): string {
     .replace(/[۹٩]/g, "9");
 }
 
+/**
+ * Parses a localized numeric string like `Number()` but accepts Persian/Arabic
+ * digits too. Semantics match `Number()` for ASCII input (including `""` → 0);
+ * Persian input like "۱۲.۵" parses to 12.5 instead of NaN.
+ */
+export function parseLocalizedNumber(value: string | number | null | undefined): number {
+  if (value === null || value === undefined) return NaN;
+  return Number(toAsciiDigits(String(value)));
+}
+
 export function getCurrentJalaliDate(): JalaliDate {
   const now = new Date();
   return gregorianToJalali(now.getFullYear(), now.getMonth() + 1, now.getDate());

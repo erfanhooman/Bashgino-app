@@ -1,14 +1,21 @@
-import { ChevronDown, ChevronUp, Copy, Plus, Trash2 } from "lucide-react-native";
+import { ChevronDown, ChevronUp, Clock, Copy, Plus, Trash2 } from "lucide-react-native";
 import { useState } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 
-import { MAX_FOODS_PER_MEAL, toPersianDigits, type NutritionMealDraft } from "@bashgino/domain";
+import {
+  MAX_FOODS_PER_MEAL,
+  normalizeMealTime,
+  toPersianDigits,
+  type NutritionMealDraft,
+} from "@bashgino/domain";
 
 import { Button, IconButton } from "@/components/ui/button";
 import { Input, ToggleRow } from "@/components/ui/form";
 import { Card, MetaChip } from "@/components/ui/surface";
 import { AppText } from "@/components/ui/text";
 import { useTheme } from "@/theme";
+
+import { MealTimePicker } from "./MealTimePicker";
 
 /**
  * One meal in the plan editor.
@@ -45,7 +52,9 @@ export function NutritionMealCard({
   onRemoveFood: (foodKey: string) => void;
 }) {
   const theme = useTheme();
+  const [timeOpen, setTimeOpen] = useState(false);
   const filled = meal.foods.filter((food) => food.foodName.trim()).length;
+  const timeLabel = normalizeMealTime(meal.time);
 
   return (
     <Card style={{ gap: theme.spacing.sm }}>
@@ -56,7 +65,7 @@ export function NutritionMealCard({
           </AppText>
           <AppText variant="caption" tone="muted" numberOfLines={1}>
             {[
-              meal.time.trim() || null,
+              normalizeMealTime(meal.time) || null,
               `${toPersianDigits(filled)} ماده غذایی`,
               meal.targetCalories.trim() ? `${toPersianDigits(meal.targetCalories)} کالری` : null,
               meal.isMandatory ? "الزامی" : "اختیاری",
@@ -81,13 +90,33 @@ export function NutritionMealCard({
 
           <View style={{ flexDirection: "row", gap: theme.spacing.sm }}>
             <View style={{ flex: 1 }}>
-              <Input
-                label="زمان"
-                value={meal.time}
-                onChangeText={(time) => onPatch({ time })}
-                placeholder="مثلاً ۸:۰۰"
-                editable={!readOnly}
-              />
+              <AppText variant="caption" weight="medium" tone="secondary" style={{ marginBottom: 6 }}>
+                زمان
+              </AppText>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`زمان وعده ${toPersianDigits(index + 1)}${timeLabel ? `، ${toPersianDigits(timeLabel)}` : "، انتخاب نشده"}`}
+                accessibilityHint="باز کردن انتخاب‌گر زمان"
+                disabled={readOnly}
+                onPress={() => setTimeOpen(true)}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  borderWidth: 1,
+                  borderColor: theme.colors.borderStrong,
+                  borderRadius: theme.radius.md,
+                  minHeight: 44,
+                  paddingHorizontal: 12,
+                  backgroundColor: theme.colors.surface,
+                  opacity: readOnly ? 0.6 : 1,
+                }}
+              >
+                <AppText variant="body" tone={timeLabel ? "primary" : "muted"} numeric>
+                  {timeLabel ? toPersianDigits(timeLabel) : "انتخاب زمان"}
+                </AppText>
+                <Clock size={18} color={theme.colors.textMuted} strokeWidth={2} />
+              </Pressable>
             </View>
             <View style={{ flex: 1 }}>
               <Input
@@ -183,6 +212,19 @@ export function NutritionMealCard({
           )}
         </View>
       )}
+      <MealTimePicker
+        open={timeOpen}
+        initial={meal.time}
+        onConfirm={(time) => {
+          onPatch({ time });
+          setTimeOpen(false);
+        }}
+        onClear={() => {
+          onPatch({ time: "" });
+          setTimeOpen(false);
+        }}
+        onClose={() => setTimeOpen(false)}
+      />
     </Card>
   );
 }

@@ -9,6 +9,7 @@ import {
   hydrateTemplateMeta,
   isNutritionPlanReady,
   moveMeal,
+  normalizeMealTime,
   nutritionTargetsFromMeta,
   nutritionTotals,
   serializeMeals,
@@ -90,6 +91,50 @@ describe("nutrition draft contract", () => {
     });
     expect(nutritionTargetsFromMeta({ name: "", description: "", calories: "", protein: "", carbs: "", fat: "" }))
       .toEqual({ daily_calories_target: null, protein_grams_target: null, carbs_grams_target: null, fat_grams_target: null });
+  });
+
+  it("accepts Persian digits and serializes them to canonical ASCII", () => {
+    const meta = { name: "حجم", description: "", calories: "۲۴۰۰", protein: "۱۵۰٫۵".replace("٫", "."), carbs: "۳۰۰", fat: "" };
+    expect(validateNutritionMeta(meta)).toEqual({});
+    expect(nutritionTargetsFromMeta(meta)).toEqual({
+      daily_calories_target: 2400,
+      protein_grams_target: 150.5,
+      carbs_grams_target: 300,
+      fat_grams_target: null,
+    });
+
+    const meals = [
+      {
+        ...emptyMeal(1),
+        targetCalories: "۸۰۰",
+        foods: [{ ...emptyFood(), foodName: "مرغ", quantity: "۱۰۰ گرم", calories: "۱۸۰", protein: "۲۵" }],
+      },
+    ];
+    const [payload] = serializeMeals(meals);
+    expect(payload?.target_calories).toBe(800);
+    expect(payload?.food_items[0]?.quantity).toBe("۱۰۰ گرم");
+    expect(payload?.food_items[0]?.calories).toBe(180);
+    expect(payload?.food_items[0]?.protein_g).toBe(25);
+    expect(nutritionTotals(meals)).toEqual({ meals: 1, foods: 1, calories: 180, protein: 25 });
+  });
+
+  it("rejects out-of-range Persian digits the same as ASCII", () => {
+    expect(
+      validateNutritionMeta({ name: "x", description: "", calories: "۲۰۰۰۰", protein: "", carbs: "", fat: "" }),
+    ).toEqual({ calories: "کالری روزانه باید عددی بین ۰ تا ۱۰۰۰۰ باشد." });
+    expect(
+      validateNutritionMeta({ name: "x", description: "", calories: "", protein: "۵۰۰۰", carbs: "", fat: "" }),
+    ).toEqual({ protein: "مقدار باید عددی بین ۰ تا ۲۰۰۰ گرم باشد." });
+  });
+
+  it("normalizes meal times to HH:MM without changing the storage contract", () => {
+    expect(normalizeMealTime("۰۸:۰۰")).toBe("08:00");
+    expect(normalizeMealTime("8:5")).toBe("08:05");
+    expect(normalizeMealTime(" 08:00 ")).toBe("08:00");
+    expect(normalizeMealTime("")).toBe("");
+    expect(normalizeMealTime(null)).toBe("");
+    // Legacy free text is never silently dropped.
+    expect(normalizeMealTime("صبح")).toBe("صبح");
   });
 });
 

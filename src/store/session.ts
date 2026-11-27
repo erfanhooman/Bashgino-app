@@ -16,8 +16,19 @@ import type { LoginResponse, MembershipRole, OrganizationType, User } from "@bas
 
 import { ApiError, clearTokens, loadTokens, setSessionExpiredHandler } from "@/services/api/client";
 import * as api from "@/services/api/endpoints";
+import { clearWorkoutOutbox } from "@/services/offline/outbox";
+import { clearOfflinePacks } from "@/services/offline/pack";
 
 const ACTIVE_ORG_KEY = "bashgino.active_org_id";
+
+/**
+ * A phone is shared in plenty of gyms. The tarball of plan data and any queued
+ * submission belong to the account that created them, so ending a session wipes
+ * both before the next person signs in.
+ */
+async function clearOfflineWorkspaceData(): Promise<void> {
+  await Promise.all([clearOfflinePacks(), clearWorkoutOutbox()]);
+}
 
 export interface Workspace {
   id: string;
@@ -73,6 +84,7 @@ export const useSession = create<SessionState>((set, get) => ({
     // A 401 that survives the refresh pass means the session is gone for good;
     // the store has to stop claiming otherwise or every screen renders empty.
     setSessionExpiredHandler(() => {
+      void clearOfflineWorkspaceData();
       set({ status: "anonymous", user: null, activeOrg: null, workspaces: [] });
     });
 
@@ -99,6 +111,7 @@ export const useSession = create<SessionState>((set, get) => ({
       // in a gym basement). Only an auth rejection clears the session.
       if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
         await clearTokens();
+        await clearOfflineWorkspaceData();
         set({
           status: "anonymous",
           user: null,
@@ -144,9 +157,16 @@ export const useSession = create<SessionState>((set, get) => ({
   },
 
   logout: async () => {
+    // Remove this device's push token while the session can still authenticate
+    // the DELETE. Loaded lazily so the session module (and every test that
+    // touches it) does not pull the notifications native module into the app
+    // shell. Failure is best-effort; signing out must always finish.
+    const { unregisterForPush } = await import("@/services/notifications/push");
+    await unregisterForPush();
     try {
       await api.logout();
     } finally {
+      await clearOfflineWorkspaceData();
       await AsyncStorage.removeItem(ACTIVE_ORG_KEY);
       set({ status: "anonymous", user: null, workspaces: [], activeOrg: null });
     }
@@ -192,8 +212,12 @@ export const useSession = create<SessionState>((set, get) => ({
   },
 
   setActiveOrg: async (orgId) => {
+    if (get().activeOrg?.id === orgId) return;
     const target = get().workspaces.find((workspace) => workspace.id === orgId);
     if (!target) return;
+    // A space switch is a user change from the pack's point of view: the old
+    // workspace's prescription must not answer reads in the new one.
+    await clearOfflinePacks();
     await AsyncStorage.setItem(ACTIVE_ORG_KEY, target.id);
     set({ activeOrg: target });
   },

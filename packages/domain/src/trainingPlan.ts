@@ -14,7 +14,16 @@ import { formatJalaliDate, toAsciiDigits, toPersianDigits } from "./jalali";
 
 export const MAX_TRAINING_DAYS = 7;
 
-export type ScheduleMode = "WEEKLY" | "EXACT";
+/**
+ * The calendar window the workout hub and the offline pack cover.
+ *
+ * One constant on purpose: the hub used to ask for 14 days while the pack is
+ * built for three weeks, so a session on day 15 existed on the phone but not in
+ * the list the trainee could open. The API caps the window at 60 days.
+ */
+export const PLAN_SCHEDULE_WINDOW_DAYS = 21;
+
+export type ScheduleMode = "WEEKLY" | "EXACT" | "FLEXIBLE";
 export type SaveMode = "DRAFT" | "ACTIVE";
 
 export const SCHEDULE_MODES: { value: ScheduleMode; label: string; hint: string }[] = [
@@ -27,6 +36,11 @@ export const SCHEDULE_MODES: { value: ScheduleMode; label: string; hint: string 
     value: "EXACT",
     label: "برنامه با تاریخ مشخص",
     hint: "هر جلسه یک تاریخ دقیق دارد و تکرار نمی‌شود.",
+  },
+  {
+    value: "FLEXIBLE",
+    label: "برنامه آزاد",
+    hint: "روز و تاریخ اختیاری است؛ ورزشکار هر جلسه را آزادانه انتخاب می‌کند.",
   },
 ];
 
@@ -61,6 +75,10 @@ export const EXERCISE_LIMITS = {
   rpe: { min: 1, max: 10 },
   tempoMaxLength: 16,
   repsMaxLength: 32,
+  /** Longest variable-rep scheme the runner renders (matches API max 50). */
+  repsListMaxLength: 50,
+  /** Matches the API model's `superset_group` max_length=36. */
+  supersetGroupMaxLength: 36,
 } as const;
 
 /** Mirrors the model defaults (target_sets=3, target_reps="10-12", rest=90). */
@@ -107,6 +125,16 @@ export interface PlanExerciseDraft {
   equipmentLabels: string[];
   sets: number;
   reps: string;
+  /**
+   * Per-set rep targets for pyramid/variable schemes (e.g. [12, 10, 8]).
+   * Null means "uniform": every set uses `reps`.
+   */
+  repsList: number[] | null;
+  /**
+   * Superset link: exercises sharing one id run back-to-back. Null = solo.
+   * Generated client-side; the API stores it opaque.
+   */
+  supersetGroup: string | null;
   /** Timed work (plank, jumping jacks…) counts down instead of counting reps. */
   durationSeconds: number | null;
   weightKg: number | null;
@@ -120,9 +148,9 @@ export interface PlanDayDraft {
   key: string;
   name: string;
   collapsed: boolean;
-  /** `0 = شنبه … 6 = جمعه`. */
-  weekday: number;
-  /** Gregorian ISO date for exact-date plans; null in weekly plans. */
+  /** `0 = شنبه … 6 = جمعه`; null = free (flexible plans). */
+  weekday: number | null;
+  /** Gregorian ISO date; null = no date attached (flexible plans). */
   scheduledDate: string | null;
   exercises: PlanExerciseDraft[];
 }
@@ -179,6 +207,84 @@ export function draftKey(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${keyCounter}`;
 }
 
+/** Fresh client-side superset id (stored opaque by the API). */
+export function newSupersetGroup(): string {
+  return `ss-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+}
+
+/**
+ * Parse a variable-rep scheme ("12-10-8", Persian digits included) into a
+ * per-set list. A single number or a two-part range ("10-12") is *not* a
+ * list — it returns null (uniform reps).
+ */
+export function parseRepsList(value: string | number[] | null | undefined): number[] | null {
+  if (value === null || value === undefined) return null;
+  if (Array.isArray(value)) {
+    const clean = value.filter(
+      (item): item is number => Number.isInteger(item) && item >= 1 && item <= 999,
+    );
+    return clean.length >= 2 ? clean.slice(0, EXERCISE_LIMITS.repsListMaxLength) : null;
+  }
+  const ascii = toAsciiDigits(String(value)).replace(/[–—]/g, "-");
+  const parts = ascii
+    .split(/[-/,\s]+/)
+    .map((chunk) => chunk.trim())
+    .filter(Boolean);
+  if (parts.length < 3) return null;
+  const numbers = parts.map(Number);
+  if (!numbers.every((item) => Number.isInteger(item) && item >= 1 && item <= 999)) {
+    return null;
+  }
+  return numbers.slice(0, EXERCISE_LIMITS.repsListMaxLength);
+}
+
+/**
+ * One rep target per set for the runner. A stored list wins (short lists
+ * repeat their last value); otherwise every set uses the lower bound of the
+ * uniform `reps` ("8-12" → 8), 10 when it is blank.
+ */
+export function resolveRepsPerSet(
+  reps: string,
+  repsList: number[] | null | undefined,
+  sets: number,
+): number[] {
+  const count = Math.max(1, Math.min(Math.floor(sets) || 1, EXERCISE_LIMITS.sets.max));
+  const clean = (repsList || []).filter(
+    (item) => Number.isInteger(item) && item >= 1 && item <= 999,
+  );
+  if (clean.length > 0) {
+    const last = clean[clean.length - 1] as number;
+    return Array.from({ length: count }, (_, index) => clean[index] ?? last);
+  }
+  const ascii = toAsciiDigits(String(reps || ""));
+  const match = ascii.match(/\d+/);
+  const uniform = match ? Math.max(1, Math.min(parseInt(match[0], 10), 999)) : 10;
+  return Array(count).fill(uniform);
+}
+
+/** Superset group ids of one day in first-appearance order. */
+export function supersetGroupsOf(day: PlanDayDraft): string[] {
+  const groups: string[] = [];
+  for (const exercise of day.exercises) {
+    if (exercise.supersetGroup && !groups.includes(exercise.supersetGroup)) {
+      groups.push(exercise.supersetGroup);
+    }
+  }
+  return groups;
+}
+
+/** 1-based position of an exercise inside its superset (A, B, C… display). */
+export function supersetPosition(day: PlanDayDraft, group: string, key: string): number {
+  const siblings = day.exercises.filter((item) => item.supersetGroup === group);
+  const index = siblings.findIndex((item) => item.key === key);
+  return index < 0 ? 0 : index + 1;
+}
+
+/** Display letter for a 1-based superset position: 1 → A … 26 → Z. */
+export function supersetLetter(position: number): string {
+  return position > 0 ? String.fromCharCode(64 + Math.min(position, 26)) : "";
+}
+
 export function exerciseDisplayName(item: ExerciseLibraryItem): string {
   return item.localized_name || item.canonical_name;
 }
@@ -205,6 +311,8 @@ export function createExerciseDraft(item: ExerciseLibraryItem): PlanExerciseDraf
     equipmentLabels: equipmentLabels(item),
     sets: EXERCISE_DEFAULTS.sets,
     reps: EXERCISE_DEFAULTS.reps,
+    repsList: null,
+    supersetGroup: null,
     durationSeconds: null,
     weightKg: null,
     rpe: null,
@@ -216,7 +324,12 @@ export function createExerciseDraft(item: ExerciseLibraryItem): PlanExerciseDraf
 
 /** First weekday nobody uses, so two sessions never share a day. */
 export function nextFreeWeekday(days: PlanDayDraft[]): number {
-  const used = new Set(days.map((day) => day.weekday % 7));
+  const used = new Set(
+    days
+      .map((day) => day.weekday)
+      .filter((weekday): weekday is number => typeof weekday === "number")
+      .map((weekday) => ((weekday % 7) + 7) % 7),
+  );
   for (let index = 0; index < 7; index += 1) {
     if (!used.has(index)) return index;
   }
@@ -224,11 +337,22 @@ export function nextFreeWeekday(days: PlanDayDraft[]): number {
 }
 
 export function weekdayLabel(weekday: number | null | undefined): string {
-  if (weekday === null || weekday === undefined) return "—";
-  return WEEK_DAY_LABELS[((weekday % 7) + 7) % 7] ?? "—";
+  if (weekday === null || weekday === undefined) return "بدون روز";
+  return WEEK_DAY_LABELS[((weekday % 7) + 7) % 7] ?? "بدون روز";
 }
 
-export function createDay(days: PlanDayDraft[]): PlanDayDraft {
+export function createDay(days: PlanDayDraft[], scheduleMode: ScheduleMode = "WEEKLY"): PlanDayDraft {
+  if (scheduleMode === "FLEXIBLE") {
+    // Dateless by default: no weekday, no date — the coach opts in per day.
+    return {
+      key: draftKey("day"),
+      name: `روز ${days.length + 1}`,
+      collapsed: false,
+      weekday: null,
+      scheduledDate: null,
+      exercises: [],
+    };
+  }
   const weekday = nextFreeWeekday(days);
   return {
     key: draftKey("day"),
@@ -240,7 +364,19 @@ export function createDay(days: PlanDayDraft[]): PlanDayDraft {
   };
 }
 
-export function duplicateDay(day: PlanDayDraft, weekday: number = day.weekday): PlanDayDraft {
+export function duplicateDay(day: PlanDayDraft, weekday: number | null = day.weekday): PlanDayDraft {
+  // Superset links are per-day: remap so the copy's groups never collide
+  // with the original day's groups.
+  const groupRemap = new Map<string, string>();
+  const remappedGroup = (group: string | null): string | null => {
+    if (!group) return null;
+    let next = groupRemap.get(group);
+    if (!next) {
+      next = newSupersetGroup();
+      groupRemap.set(group, next);
+    }
+    return next;
+  };
   return {
     key: draftKey("day"),
     name: `${day.name} (کپی)`.slice(0, 128),
@@ -253,6 +389,8 @@ export function duplicateDay(day: PlanDayDraft, weekday: number = day.weekday): 
       key: draftKey("ex"),
       muscleLabels: [...exercise.muscleLabels],
       equipmentLabels: [...exercise.equipmentLabels],
+      repsList: exercise.repsList ? [...exercise.repsList] : null,
+      supersetGroup: remappedGroup(exercise.supersetGroup),
     })),
   };
 }
@@ -263,6 +401,10 @@ export function duplicateExercise(exercise: PlanExerciseDraft): PlanExerciseDraf
     key: draftKey("ex"),
     muscleLabels: [...exercise.muscleLabels],
     equipmentLabels: [...exercise.equipmentLabels],
+    repsList: exercise.repsList ? [...exercise.repsList] : null,
+    // A duplicated row starts a life of its own — it never inherits the
+    // original's superset link.
+    supersetGroup: null,
   };
 }
 
@@ -357,7 +499,10 @@ export function normalizeRepsInput(value: string): string {
 
 export function isRepsValueValid(value: string): boolean {
   const normalized = normalizeRepsInput(value);
-  return /^\d{1,3}(-\d{1,3})?$/.test(normalized);
+  if (/^\d{1,3}(-\d{1,3})?$/.test(normalized)) return true;
+  if (!/^(\d{1,3}-){2,}\d{1,3}$/.test(normalized)) return false;
+  const parts = normalized.split("-").map(Number);
+  return parts.length <= EXERCISE_LIMITS.repsListMaxLength && parts.every((item) => item >= 1 && item <= 999);
 }
 
 export function validateExerciseDraft(exercise: PlanExerciseDraft): ExerciseValidation {
@@ -386,7 +531,9 @@ export function validateExerciseDraft(exercise: PlanExerciseDraft): ExerciseVali
       )} تا ${toPersianDigits(EXERCISE_LIMITS.durationSeconds.max)} ثانیه باشد.`;
     }
   } else if (!isRepsValueValid(exercise.reps)) {
-    errors.reps = "تکرارها را به صورت عدد یا بازه وارد کنید؛ مثلاً ۱۰ یا ۸-۱۲.";
+    // Mirrors the web builder's copy (card #43): a pyramid is a first-class
+    // rep scheme, not a malformed range.
+    errors.reps = "تکرارها را به صورت عدد، بازه یا هرم وارد کنید؛ مثلاً ۱۰، ۸-۱۲ یا ۱۲-۱۰-۸.";
   }
 
   if (exercise.weightKg !== null) {
@@ -456,26 +603,33 @@ export function validateWorkoutDays(
     }
   }
 
-  const seenWeekdays = new Map<number, string>();
-  const seenDates = new Map<string, string>();
-  for (const day of days) {
-    const label = day.name.trim() || "روز تمرینی";
-    if (scheduleMode === "WEEKLY") {
-      const clash = seenWeekdays.get(day.weekday);
-      if (clash) {
-        form.schedule = `«${label}» و «${clash}» هر دو روی ${weekdayLabel(day.weekday)} تنظیم شده‌اند؛ هر روز هفته فقط یک جلسه دارد.`;
-        issueCount += 1;
-        break;
+  // Calendar integrity across the whole plan. Flexible plans have none: every
+  // day is dateless unless the coach opts in, so nothing can clash.
+  if (scheduleMode !== "FLEXIBLE") {
+    const seenWeekdays = new Map<number, string>();
+    const seenDates = new Map<string, string>();
+    for (let index = 0; index < days.length; index += 1) {
+      const day = days[index] as PlanDayDraft;
+      const label = day.name.trim() || "روز تمرینی";
+      if (scheduleMode === "WEEKLY") {
+        // Positional fallback mirrors the API: an unpinned day lands on its slot.
+        const weekday = day.weekday ?? index % WEEK_DAY_LABELS.length;
+        const clash = seenWeekdays.get(weekday);
+        if (clash) {
+          form.schedule = `«${label}» و «${clash}» هر دو روی ${weekdayLabel(weekday)} تنظیم شده‌اند؛ هر روز هفته فقط یک جلسه دارد.`;
+          issueCount += 1;
+          break;
+        }
+        seenWeekdays.set(weekday, label);
+      } else if (day.scheduledDate) {
+        const clash = seenDates.get(day.scheduledDate);
+        if (clash) {
+          form.schedule = `«${label}» و «${clash}» هر دو تاریخ ${formatStartDate(day.scheduledDate)} را دارند.`;
+          issueCount += 1;
+          break;
+        }
+        seenDates.set(day.scheduledDate, label);
       }
-      seenWeekdays.set(day.weekday, label);
-    } else if (day.scheduledDate) {
-      const clash = seenDates.get(day.scheduledDate);
-      if (clash) {
-        form.schedule = `«${label}» و «${clash}» هر دو تاریخ ${formatStartDate(day.scheduledDate)} را دارند.`;
-        issueCount += 1;
-        break;
-      }
-      seenDates.set(day.scheduledDate, label);
     }
   }
 
@@ -569,6 +723,10 @@ export interface WorkoutExercisePayload {
   order_index: number;
   target_sets: number;
   target_reps: string;
+  /** Per-set pyramid targets, e.g. [12, 10, 8]; null = uniform `target_reps`. */
+  target_reps_list: number[] | null;
+  /** Opaque superset link shared by back-to-back rows; null = solo. */
+  superset_group: string | null;
   target_duration_seconds: number | null;
   target_weight_kg: number | null;
   target_rpe: number | null;
@@ -581,8 +739,8 @@ export interface WorkoutDayPayload {
   day_number: number;
   name: string;
   order_index: number;
-  /** `0 = شنبه … 6 = جمعه`; the server derives it from the date in EXACT mode. */
-  weekday: number;
+  /** `0 = شنبه … 6 = جمعه`, null = free day; the server derives it from the date in EXACT mode. */
+  weekday: number | null;
   scheduled_date: string | null;
   exercises: WorkoutExercisePayload[];
 }
@@ -602,16 +760,29 @@ export interface PlanPayload {
  * Serialize the workspace into the API write contract.
  *
  * `day_number`/`order_index` are derived from array position so the cycle stays
- * contiguous (1..7) and unique after any reorder, duplicate or delete. Days are
- * positional: روز ۱ lands on شنبه, روز ۲ on یکشنبه — no coach pins weekdays.
+ * contiguous (1..7) after any reorder, duplicate or delete. The weekday is the
+ * one the coach pinned with the day's chips (falling back to the position the
+ * model always implied); exact-date plans additionally keep their dates, and
+ * weekly plans send none.
  */
-export function serializeWorkoutDays(days: PlanDayDraft[]): WorkoutDayPayload[] {
+export function serializeWorkoutDays(
+  days: PlanDayDraft[],
+  scheduleMode: ScheduleMode = "WEEKLY",
+): WorkoutDayPayload[] {
   return days.map((day, dayIndex) => ({
     day_number: dayIndex + 1,
     name: day.name.trim() || `روز ${dayIndex + 1}`,
     order_index: dayIndex + 1,
-    weekday: dayIndex % 7,
-    scheduled_date: null,
+    // Flexible plans send what the coach set (or null); weekly plans keep the
+    // positional fallback; exact plans let the API derive the weekday from the
+    // date but still send the coach's pinned weekday when there is one.
+    weekday:
+      typeof day.weekday === "number" && day.weekday >= 0 && day.weekday <= 6
+        ? day.weekday
+        : scheduleMode === "FLEXIBLE"
+          ? null
+          : dayIndex % 7,
+    scheduled_date: scheduleMode === "WEEKLY" ? null : (day.scheduledDate ?? null),
     exercises: day.exercises.map((exercise, exerciseIndex) => ({
       exercise: exercise.exerciseId,
       order_index: exerciseIndex + 1,
@@ -619,6 +790,17 @@ export function serializeWorkoutDays(days: PlanDayDraft[]): WorkoutDayPayload[] 
       target_reps: isRepsValueValid(exercise.reps)
         ? normalizeRepsInput(exercise.reps)
         : EXERCISE_DEFAULTS.reps,
+      // An explicit per-set scheme wins; otherwise a pyramid typed in the reps
+      // box ("12-10-8") is adopted. The API derives the same list server-side,
+      // and a two-part range ("10-12") stays uniform — never send `[]`.
+      target_reps_list: exercise.repsList?.length
+        ? exercise.repsList
+        : parseRepsList(normalizeRepsInput(exercise.reps)),
+      // Opaque client id; the API stores it verbatim (truncated to its own
+      // max length so the payload can never be rejected for length).
+      superset_group: exercise.supersetGroup
+        ? exercise.supersetGroup.slice(0, EXERCISE_LIMITS.supersetGroupMaxLength)
+        : null,
       target_duration_seconds: exercise.durationSeconds,
       target_weight_kg: exercise.weightKg,
       target_rpe: exercise.rpe,
@@ -652,7 +834,7 @@ export function serializePlanDraft(draft: PlanDraft, mode: SaveMode): PlanPayloa
     end_date: endDate,
     schedule_mode: draft.scheduleMode,
     status: mode,
-    days: serializeWorkoutDays(draft.days),
+    days: serializeWorkoutDays(draft.days, draft.scheduleMode),
   };
 }
 
@@ -663,6 +845,12 @@ export interface ApiWorkoutExercise {
   order_index: number;
   target_sets: number;
   target_reps: string;
+  /** Explicit per-set pyramid targets; absent/null = uniform `target_reps`. */
+  target_reps_list?: number[] | null;
+  /** Server-resolved one-target-per-set list; the runner seeds every set from it. */
+  target_reps_per_set?: number[] | null;
+  /** Opaque superset link; absent/null on legacy rows. */
+  superset_group?: string | null;
   target_duration_seconds?: number | null;
   target_weight_kg?: number | null;
   target_rpe?: number | null;
@@ -694,7 +882,7 @@ export function hydrateWorkoutDays(apiDays: ApiWorkoutDay[]): PlanDayDraft[] {
       key: draftKey("day"),
       name: day.name || `روز ${dayIndex + 1}`,
       collapsed: true,
-      weekday: typeof day.weekday === "number" ? day.weekday % 7 : dayIndex % 7,
+      weekday: typeof day.weekday === "number" ? ((day.weekday % 7) + 7) % 7 : null,
       scheduledDate: day.scheduled_date ?? null,
       exercises: [...(day.exercises ?? [])]
         .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
@@ -717,6 +905,18 @@ export function hydrateWorkoutDays(apiDays: ApiWorkoutDay[]): PlanDayDraft[] {
             restSeconds: row.rest_interval_seconds ?? EXERCISE_DEFAULTS.restSeconds,
             tempo: row.tempo ?? "",
             instructions: row.coach_instructions ?? "",
+            // Stored lists win; legacy rows (no key) re-derive a pyramid from
+            // the reps text, exactly as the web hydrator does. `parseRepsList`
+            // returns null for a range/garbage, so the editor opens uniform.
+            repsList: Array.isArray(row.target_reps_list)
+              ? [...row.target_reps_list]
+              : parseRepsList(row.target_reps ?? ""),
+            // Legacy rows have no field at all; both they and an explicit null
+            // open as a solo exercise. The id is opaque — never invent one.
+            supersetGroup:
+              typeof row.superset_group === "string" && row.superset_group
+                ? row.superset_group.slice(0, EXERCISE_LIMITS.supersetGroupMaxLength)
+                : null,
           } satisfies PlanExerciseDraft;
         }),
     }));

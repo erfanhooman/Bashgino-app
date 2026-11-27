@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { ArrowRight, Check, CreditCard, Sparkles, Zap } from "lucide-react-native";
 import { useEffect, useMemo, useState } from "react";
@@ -13,6 +13,7 @@ import { SegmentedTabs } from "@/components/ui/tabs";
 import { AppText, PageTitle } from "@/components/ui/text";
 import { ApiError } from "@/services/api/client";
 import * as api from "@/services/api/endpoints";
+import { resolveTrialGate, trialActivationErrorCopy } from "@/features/billing/trialGate";
 import { useOrgId, useSession } from "@/store/session";
 import { useTheme } from "@/theme";
 import { formatJalaliDate, toPersianDigits } from "@bashgino/domain";
@@ -66,6 +67,37 @@ export default function BillingScreen() {
 
   const subscription = subQuery.data;
   const plans = useMemo(() => plansQuery.data?.plans ?? [], [plansQuery.data]);
+  // Server-derived: false until the payment gateway has credentials.
+  const paymentsEnabled = plansQuery.data?.payments_enabled !== false;
+  // One trial per verified phone, across all workspaces: the server is the
+  // authority (`trial_eligibility` / `trial_available`); this only reads the
+  // verdict and translates its reason. Eligibility is never computed here.
+  const trialGate = useMemo(
+    () => resolveTrialGate(plansQuery.data, subscription),
+    [plansQuery.data, subscription],
+  );
+  const trialAvailable = trialGate.available;
+
+  const queryClient = useQueryClient();
+
+  const trial = useMutation({
+    mutationFn: () => api.activateTrial(),
+    onSuccess: () => {
+      show("دوره آزمایشی فعال شد.", "success");
+      void queryClient.invalidateQueries({ queryKey: ["workspace-subscription"] });
+      void queryClient.invalidateQueries({ queryKey: ["billing-plans"] });
+    },
+    onError: (err) => {
+      // The 409 carries the authoritative reason for this phone; show its
+      // server-written Persian copy verbatim, never a locally guessed one.
+      show(trialActivationErrorCopy(err), "error");
+      if (err instanceof ApiError && err.status === 409) {
+        // Another workspace/device already claimed the phone's trial. Refresh
+        // the verdict so the button disables with the server's reason.
+        void queryClient.invalidateQueries({ queryKey: ["billing-plans"] });
+      }
+    },
+  });
 
   const checkout = useMutation({
     mutationFn: (planSlug: string) => {
@@ -189,6 +221,28 @@ export default function BillingScreen() {
           </Card>
         ) : null}
 
+        {/* Gateway readiness notice */}
+        {!paymentsEnabled && !plansQuery.isLoading ? (
+          <Card
+            style={{
+              gap: 8,
+              borderColor: theme.colors.warningBorder,
+              backgroundColor: theme.colors.warningSubtle,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Badge label="به‌زودی" tone="warning" />
+              <AppText variant="subtitle" weight="bold">
+                پرداخت آنلاین در حال راه‌اندازی است
+              </AppText>
+            </View>
+            <AppText variant="caption" tone="secondary">
+              می‌توانید طرح‌ها و قیمت‌ها را ببینید، اما خرید و تمدید تا اتصال درگاه پرداخت
+              غیرفعال است. دوره آزمایشی رایگان از همین صفحه فعال می‌شود.
+            </AppText>
+          </Card>
+        ) : null}
+
         {/* Duration Selector */}
         <View style={{ gap: 8 }}>
           <AppText variant="caption" weight="semibold" tone="secondary">
@@ -209,6 +263,23 @@ export default function BillingScreen() {
         ) : (
           <View style={{ gap: theme.spacing.md }}>
             <SectionHeader title="طرح‌های در دسترس" />
+            {/* Widened pre-click coverage: if the catalogue has no trial card
+                (or it is below the fold), the disabled verdict is still
+                visible. Reads the server's reason; never recomputed here. */}
+            {!trialAvailable && trialGate.hint && !plans.some((plan) => plan.is_trial) ? (
+              <Card
+                style={{
+                  gap: 8,
+                  borderColor: theme.colors.warningBorder,
+                  backgroundColor: theme.colors.warningSubtle,
+                }}
+              >
+                <Badge label="دوره آزمایشی" tone="warning" />
+                <AppText variant="caption" tone="secondary">
+                  {trialGate.hint}
+                </AppText>
+              </Card>
+            ) : null}
             {plans.map((plan: BillingPlan) => {
               const basePrice = plan.monthly_price * monthsMultiplier;
               const finalPrice = Math.round(basePrice * (1 - discountRate));
@@ -232,7 +303,7 @@ export default function BillingScreen() {
                       </AppText>
                     </View>
                     {plan.is_trial ? (
-                      <Badge label="آزمایشی" tone="info" />
+                      <Badge label={trialAvailable ? "آزمایشی" : "استفاده‌شده"} tone="info" />
                     ) : (
                       <Badge label="پرفروش" tone="primary" icon={<Sparkles size={12} color={theme.colors.brandInk} />} />
                     )}
@@ -274,14 +345,34 @@ export default function BillingScreen() {
                         پایش پیشرفت، سنجش‌های بدن و ثبت تصاویر
                       </AppText>
                     </View>
+                    {plan.is_trial && !trialAvailable && trialGate.hint ? (
+                      <AppText variant="caption" tone="secondary">
+                        {trialGate.hint}
+                      </AppText>
+                    ) : null}
                   </View>
 
                   <Button
-                    label={finalPrice === 0 ? "شروع دوره رایگان" : "تمدید و پرداخت آنلاین"}
+                    label={
+                      plan.is_trial
+                        ? trialAvailable
+                          ? "شروع دوره رایگان"
+                          : "دوره آزمایشی استفاده شده"
+                        : paymentsEnabled
+                          ? "تمدید و پرداخت آنلاین"
+                          : "پرداخت آنلاین به‌زودی"
+                    }
                     variant={plan.is_trial ? "secondary" : "primary"}
                     icon={CreditCard}
-                    loading={isCheckingOut}
-                    onPress={() => checkout.mutate(plan.slug)}
+                    loading={isCheckingOut || (trial.isPending && plan.is_trial)}
+                    disabled={
+                      (plan.is_trial && !trialAvailable) ||
+                      (!plan.is_trial && !paymentsEnabled) ||
+                      trial.isPending
+                    }
+                    onPress={() =>
+                      plan.is_trial ? trial.mutate() : checkout.mutate(plan.slug)
+                    }
                     fullWidth
                     size="md"
                   />

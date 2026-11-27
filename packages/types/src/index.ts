@@ -115,6 +115,16 @@ export interface OrgCoach {
 
 export type ClientStatus = "INVITED" | "ONBOARDING_PENDING" | "ACTIVE" | "ARCHIVED";
 
+/**
+ * Coach activity feed (card #52), derived on read by the backend.
+ *
+ * `in_progress` is defined but unwritable in this release — no endpoint opens
+ * an `IN_PROGRESS` session, so live payloads only carry `idle` or
+ * `completed_today`. The third value stays in the vocabulary so a historical
+ * row or a future start writer cannot force a string at the call site.
+ */
+export type WorkoutActivityStatus = "idle" | "in_progress" | "completed_today";
+
 export interface PrimaryCoach {
   full_name: string;
   coach_membership_id: string;
@@ -134,6 +144,13 @@ export interface ClientProfile {
   notes: string | null;
   user: User | null;
   primary_coach: PrimaryCoach | null;
+  /** Derived per request; never stored on the profile. */
+  workout_status: WorkoutActivityStatus;
+  /**
+   * Newest COMPLETED session's stamp (`completed_at`, falling back to
+   * `started_at` for imported rows without one); null when never completed.
+   */
+  last_workout_completed_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -147,6 +164,25 @@ export interface ClientDetail extends ClientProfile {
 
 // ── Dashboard ───────────────────────────────────────────────────────────────
 
+/**
+ * One row of the coach activity feed (`GET /dashboard-summary/`, card #52).
+ * `plan_day_name` / `plan_name` are null for ad-hoc sessions, so the screen
+ * falls back to a generic "جلسه تمرینی" label; `completed_at` is null only for
+ * imported rows that predate the completion stamp.
+ */
+export interface RecentCompletion {
+  session_id: string;
+  client_profile: string;
+  client_name: string;
+  plan_day_name: string | null;
+  plan_name: string | null;
+  completed_at: string | null;
+  /** Trainee-typed minutes, or null when only the wall-clock delta exists. */
+  duration_minutes: number | null;
+  /** Every logged set row, skipped prescriptions included. */
+  set_count: number;
+}
+
 export interface DashboardSummary {
   week: { from: string; to: string };
   workouts_logged: number;
@@ -154,6 +190,8 @@ export interface DashboardSummary {
   active_clients: number;
   total_clients: number;
   pending_clients: number;
+  /** Newest 10 COMPLETED sessions across the caller's roster, desc. */
+  recent_completions: RecentCompletion[];
 }
 
 // ── Exercise catalogue ──────────────────────────────────────────────────────
@@ -173,17 +211,43 @@ export interface Equipment {
   localized_name_fa?: string | null;
 }
 
-export interface ExerciseMedia {
-  id: string;
-  url: string;
-  media_type?: string | null;
-  order_index?: number | null;
-  pose?: string | null;
+/**
+ * `GET /api/v1/muscles/groups/` — the picker's parent muscle groups (card #53).
+ *
+ * `key` is the value the exercises endpoint accepts as `parent_muscle_group`
+ * (its Persian/English labels resolve too, but the key is the stable token).
+ * The endpoint is AllowAny and returns the fixed taxonomy order, including
+ * groups whose `exercise_count` is 0 (`full_body`) — callers must render them
+ * rather than treat zero as "missing".
+ */
+export interface MuscleGroup {
+  key: string;
+  label_fa: string;
+  label_en: string;
+  muscle_count: number;
+  exercise_count: number;
 }
 
+/**
+ * Media row of an exercise detail.
+ *
+ * The API returns the raw object-store key plus an optional resolved URL; it
+ * does not return a single `url` field. Prefer `public_url`, fall back to
+ * `s3_key`, and let the client resolve loopback hosts (`resolveMediaUrl`).
+ */
+export interface ExerciseMedia {
+  id: string;
+  media_type?: string | null;
+  s3_key?: string | null;
+  public_url?: string | null;
+  order_index?: number | null;
+}
+
+/** Localisation row; the wire keys are `language_code` / `localized_name`. */
 export interface ExerciseTranslation {
-  language?: string;
-  name?: string;
+  id?: string;
+  language_code: string;
+  localized_name: string;
   description?: string | null;
   instructions?: string | null;
   coach_tips?: string | null;
@@ -204,18 +268,45 @@ export interface ExerciseListItem {
   is_deprecated: boolean;
 }
 
-export interface ExerciseDetail extends ExerciseListItem {
-  translations?: ExerciseTranslation[];
-  secondary_muscles?: Muscle[];
-  media?: ExerciseMedia[];
-  instructions?: string | null;
+/**
+ * `GET /api/v1/exercises/{id}/` — the catalogue detail contract.
+ *
+ * Deliberately not an extension of `ExerciseListItem`: the detail endpoint has
+ * no `localized_name` / `thumbnail_url` / `image_urls`, and custom exercises
+ * (same URL, org-scoped) answer with `name` + `instructions` and no muscle
+ * collections. Callers therefore treat the muscle arrays as optional and pick
+ * the display name from the translations (see `normalizeExerciseDetail`).
+ */
+export interface ExerciseDetail {
+  id: string;
+  canonical_name?: string | null;
+  /** Org custom exercises only; global exercises use `canonical_name`. */
+  name?: string | null;
+  category?: string | null;
+  movement_pattern?: string | null;
+  exercise_type?: string | null;
+  difficulty?: string | null;
+  body_part?: string | null;
   description?: string | null;
+  /** Custom exercises only; global instructions live in the translation rows. */
+  instructions?: string | null;
+  met?: string | number | null;
+  tags?: string[];
+  goals?: string[];
+  is_unilateral?: boolean;
+  is_bodyweight?: boolean;
+  is_deprecated?: boolean;
+  primary_muscles?: Muscle[];
+  secondary_muscles?: Muscle[];
+  equipment?: Equipment[];
+  translations?: ExerciseTranslation[];
+  media?: ExerciseMedia[];
 }
 
 // ── Training plans ──────────────────────────────────────────────────────────
 
 export type PlanStatus = "DRAFT" | "ACTIVE" | "ARCHIVED";
-export type ScheduleMode = "WEEKLY" | "EXACT";
+export type ScheduleMode = "WEEKLY" | "EXACT" | "FLEXIBLE";
 
 export interface TrainingPlanExercise {
   id: string;
@@ -225,6 +316,12 @@ export interface TrainingPlanExercise {
   order_index: number;
   target_sets: number;
   target_reps: string;
+  /** Explicit per-set pyramid targets; null/absent = uniform `target_reps`. */
+  target_reps_list?: number[] | null;
+  /** Server-resolved one-target-per-set list; the runner seeds every set from it. */
+  target_reps_per_set?: number[] | null;
+  /** Opaque superset link shared by back-to-back rows; null/absent = solo. */
+  superset_group?: string | null;
   target_duration_seconds: number | null;
   target_weight_kg: number | null;
   previous_actual_weight_kg?: number | null;
@@ -356,6 +453,12 @@ export interface WorkoutSessionSummary {
   set_count: number;
   completed_set_count: number;
   exercise_count: number;
+  /**
+   * Hand-logged length (card #51): what the trainee typed on the finish card
+   * or corrected from history. Null = never typed, the server derives the
+   * length from `started_at`/`completed_at` and `duration_seconds` carries it.
+   */
+  duration_minutes: number | null;
   duration_seconds: number | null;
   total_volume_kg: number | null;
 }
@@ -378,6 +481,13 @@ export interface CompleteWorkoutPayload {
   plan_day_id?: string | null;
   started_at: string;
   completed_at?: string;
+  /**
+   * Manual duration in whole minutes, 1..1440 (card #51). Omitted or null
+   * means "derive from the timestamps"; 0 is a 400 on the server — never send
+   * it. A re-POST with the same UUID keeps the first value, so a correction is
+   * a PATCH (see `UpdateWorkoutSessionPayload`).
+   */
+  duration_minutes?: number | null;
   client_notes?: string;
   sets: Array<{
     exercise_id: string;
@@ -388,6 +498,15 @@ export interface CompleteWorkoutPayload {
     actual_duration_seconds?: number | null;
     is_completed?: boolean;
   }>;
+}
+
+/**
+ * Body of `PATCH /workout-sessions/<uuid>/` (card #51). Only the manual
+ * duration is writable; `null` clears it so the length derives from the
+ * timestamps again.
+ */
+export interface UpdateWorkoutSessionPayload {
+  duration_minutes: number | null;
 }
 
 // ── Plan templates ──────────────────────────────────────────────────────────
@@ -601,20 +720,84 @@ export interface PersonalRecord {
 }
 
 // ── Notifications ───────────────────────────────────────────────────────────
+//
+// `notification_type` is a small closed vocabulary on the server (billing,
+// training, support, auth). Codes outside the union still render — the inbox
+// falls back to the bell icon — but a known code must never be a string in the
+// client, or the SUBSCRIPTION_STATUS row loses its billing affordance.
+
+export type NotificationType =
+  | "NEW_PLAN"
+  | "PLAN_UPDATE"
+  | "COACH_FEEDBACK"
+  | "WORKOUT_COMPLETED"
+  | "SUBSCRIPTION_STATUS"
+  | "SECURITY"
+  | "SUPPORT_REPLY"
+  | "SUPPORT_CUSTOMER_REPLY"
+  | "SUPPORT_TICKET_NEW"
+  | "SYSTEM";
 
 export interface AppNotification {
   id: string;
   organization: string | null;
   title: string;
   message: string;
-  notification_type: string;
+  notification_type: NotificationType;
+  /** Web-shaped target (`/fa/workout/today`); the app maps it to an expo route. */
   target_route: string | null;
   is_read: boolean;
   created_at: string;
 }
 
+/**
+ * DRF pagination envelope (`StandardResultsSetPagination`).
+ *
+ * The inbox is always paginated — `next`/`previous` are absolute URLs and
+ * `page_size` is echoed by this backend. `results` is the only field a screen
+ * reads; the URLs are presence flags, never navigated by the client.
+ */
+export interface PaginatedResponse<T> {
+  count: number;
+  next: string | null;
+  previous: string | null;
+  page_size?: number;
+  results: T[];
+}
+
+export type NotificationPage = PaginatedResponse<AppNotification>;
+
+/** One device's Expo handle (`POST /notifications/push-token/`). */
+export type ExpoPushPlatform = "ios" | "android";
+
+export interface ExpoPushTokenPayload {
+  /** The upsert key; the server moves an existing row to the current user. */
+  token: string;
+  platform?: ExpoPushPlatform | "";
+  device_name?: string;
+}
+
+export interface ExpoPushToken {
+  id: string;
+  token: string;
+  platform: ExpoPushPlatform | "";
+  device_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** `data` on an Expo push message, produced by `notifications.push.build_payload`. */
+export interface PushNotificationData {
+  /** The same web-shaped target the inbox row carries. */
+  url?: string;
+  type?: string;
+  notification_id?: string;
+}
+
 export interface NotificationPreferences {
-  [key: string]: boolean;
+  in_app_enabled: boolean;
+  plan_update_alerts: boolean;
+  feedback_alerts: boolean;
 }
 
 // ── Errors ──────────────────────────────────────────────────────────────────
@@ -698,4 +881,14 @@ export interface BillingInfo {
   days_remaining: number;
   seats_used?: number;
   seats_limit?: number;
+  /** Server-authoritative one-trial-per-verified-phone rule (cards #72/#50). */
+  trial_available?: boolean;
+  trial_eligibility?: TrialEligibility;
+  trial_reason?: string;
+}
+
+/** The one-trial-per-verified-phone verdict every client reads, never computes. */
+export interface TrialEligibility {
+  eligible: boolean;
+  reason: string;
 }

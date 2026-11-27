@@ -23,9 +23,11 @@ import { Dialog, Sheet, useSnackbar } from "@/components/ui/overlay";
 import { Avatar, Badge, Card, Divider, EmptyState, MetaChip, SectionHeader } from "@/components/ui/surface";
 import { SegmentedTabs, UnderlineTabs } from "@/components/ui/tabs";
 import { AppText, ltrIsolate } from "@/components/ui/text";
+import { ActivityBadge, lastWorkoutLine } from "@/features/clients/activity";
+import { SessionTimeline } from "@/features/clients/SessionTimeline";
 import { useClientDetail, useOrgCoaches, useTrainingPlans } from "@/hooks/queries";
 import * as api from "@/services/api/endpoints";
-import { qk, queryClient } from "@/services/query";
+import { invalidateCoachActivity, qk, queryClient } from "@/services/query";
 import { useOrgId } from "@/store/session";
 import { useTheme } from "@/theme";
 import { formatJalaliDate, toPersianDigits } from "@bashgino/domain";
@@ -67,11 +69,13 @@ export default function ClientDetailScreen() {
     (plan) => plan.client_profile === clientId && plan.status !== "ARCHIVED",
   );
 
-  // Workout Session Logs
+  // Workout Session Logs — the coach's timeline for this trainee. Same 30s
+  // activity memory as the roster/dossier; the pull-to-refresh handles urgency.
   const workoutSessions = useQuery<WorkoutSessionSummary[]>({
-    queryKey: ["client-workout-sessions", orgId, clientId],
+    queryKey: qk.clientSessions(orgId, clientId ?? ""),
     queryFn: () => api.getWorkoutSessions(orgId as string, { clientId }),
     enabled: Boolean(orgId && clientId),
+    staleTime: 30_000,
   });
 
   // Nutrition Plans
@@ -200,9 +204,11 @@ export default function ClientDetailScreen() {
   return (
     <AppScreen
       showHeader={false}
-      refreshing={query.isRefetching}
+      refreshing={query.isRefetching || workoutSessions.isRefetching}
       onRefresh={() => {
-        void query.refetch();
+        // Badge truth lives on the roster and the desk too; invalidating the
+        // three coach surfaces keeps them consistent after one pull.
+        void invalidateCoachActivity(queryClient, orgId);
         void workoutSessions.refetch();
         void nutritionPlans.refetch();
         void nutritionLogs.refetch();
@@ -240,8 +246,12 @@ export default function ClientDetailScreen() {
               label={STATUS_LABEL[client.status] ?? client.status}
               tone={client.status === "ACTIVE" ? "success" : "warning"}
             />
+            <ActivityBadge status={client.workout_status} />
             <MetaChip label={`عضویت: ${formatJalaliDate(client.created_at, { format: "medium" })}`} />
           </View>
+          <AppText variant="caption" tone="muted" numberOfLines={1}>
+            {lastWorkoutLine(client.last_workout_completed_at)}
+          </AppText>
         </View>
       </View>
 
@@ -341,40 +351,10 @@ export default function ClientDetailScreen() {
               />
             </View>
           ) : (
-            <View style={{ gap: theme.spacing.sm }}>
-              {workoutSessions.isLoading ? (
-                <SkeletonCard rows={3} />
-              ) : (workoutSessions.data ?? []).length === 0 ? (
-                <Card>
-                  <AppText variant="caption" tone="muted" center>
-                    هنوز جلسه تمرینی ثبت‌شده‌ای برای این ورزشکار وجود ندارد.
-                  </AppText>
-                </Card>
-              ) : (
-                (workoutSessions.data ?? []).map((session) => (
-                  <Card key={session.id} padded={false} style={{ padding: theme.spacing.md, gap: 6 }}>
-                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                      <AppText variant="body" weight="medium">
-                        {session.plan_day_name || session.plan_name || "جلسه تمرین"}
-                      </AppText>
-                      <Badge
-                        label={session.status === "COMPLETED" ? "کامل‌شده" : "در حال انجام"}
-                        tone={session.status === "COMPLETED" ? "success" : "info"}
-                      />
-                    </View>
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                      <MetaChip label={formatJalaliDate(session.started_at, { format: "medium" })} />
-                      {session.completed_set_count ? (
-                        <MetaChip label={`${toPersianDigits(session.completed_set_count)} ست`} />
-                      ) : null}
-                      {session.total_volume_kg ? (
-                        <MetaChip label={`${toPersianDigits(Math.round(session.total_volume_kg))} کیلوگرم`} />
-                      ) : null}
-                    </View>
-                  </Card>
-                ))
-              )}
-            </View>
+            <SessionTimeline
+              sessions={workoutSessions.data ?? []}
+              isLoading={workoutSessions.isLoading}
+            />
           )}
         </View>
       )}

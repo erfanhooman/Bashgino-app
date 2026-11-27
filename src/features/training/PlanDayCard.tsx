@@ -1,23 +1,32 @@
 import { useQuery } from "@tanstack/react-query";
 import { Image } from "expo-image";
-import { ChevronDown, ChevronUp, Copy, Dumbbell, Info, Plus, Search, Trash2 } from "lucide-react-native";
+import { ChevronDown, ChevronUp, Copy, Dumbbell, Info, Link2, Plus, Search, Trash2, Unlink, X } from "lucide-react-native";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import {
   WEEK_DAY_LABELS,
+  formatJalaliDate,
+  parseRepsList,
+  resolveRepsPerSet,
+  toAsciiDigits,
+  weekdayLabel,
   type ExerciseLibraryItem,
   type PlanDayDraft,
   type PlanExerciseDraft,
+  supersetGroupsOf,
+  supersetLetter,
+  supersetPosition,
   toPersianDigits,
 } from "@bashgino/domain";
-import type { ExerciseListItem } from "@bashgino/types";
+import type { ExerciseListItem, MuscleGroup } from "@bashgino/types";
 
+import { JalaliDateField } from "@/components/JalaliDateField";
 import { Button, IconButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/form";
 import { Sheet } from "@/components/ui/overlay";
 import { Badge, Card, MetaChip } from "@/components/ui/surface";
-import { AppText } from "@/components/ui/text";
+import { AppText, ltrIsolate } from "@/components/ui/text";
 import { resolveMediaUrl } from "@/services/api/media";
 import * as api from "@/services/api/endpoints";
 import { useTheme } from "@/theme";
@@ -43,6 +52,9 @@ export function PlanDayCard({
   onPatchExercise,
   onRemoveExercise,
   onDuplicateExercise,
+  onLinkWithPrevious,
+  onUngroup,
+  onDissolve,
   exerciseImages,
   exerciseNames,
 }: {
@@ -59,12 +71,33 @@ export function PlanDayCard({
   onPatchExercise: (exerciseKey: string, patch: Partial<PlanExerciseDraft>) => void;
   onRemoveExercise: (exerciseKey: string) => void;
   onDuplicateExercise: (exerciseKey: string) => void;
+  /** Link a row to the one above it as a superset (card #42). */
+  onLinkWithPrevious?: (exerciseKey: string) => void;
+  /** Detach one row from its superset. */
+  onUngroup?: (exerciseKey: string) => void;
+  /** Detach every row in a group. */
+  onDissolve?: (group: string) => void;
   /** exerciseId → artwork URL, from the shared catalogue query. */
   exerciseImages?: Record<string, string>;
   /** exerciseId → localized name; plan payloads only carry the UUID. */
   exerciseNames?: Record<string, string>;
 }) {
   const theme = useTheme();
+
+  // Superset chrome is per-day and follows first-appearance order. A group
+  // that shrank to one row is solo again: the API keeps the opaque id, but the
+  // coach must not see a "superset of one" (shared singleton rule with web).
+  const groupCounts = new Map<string, number>();
+  for (const exercise of day.exercises) {
+    if (exercise.supersetGroup) {
+      groupCounts.set(exercise.supersetGroup, (groupCounts.get(exercise.supersetGroup) ?? 0) + 1);
+    }
+  }
+  const activeGroups = supersetGroupsOf(day).filter((group) => (groupCounts.get(group) ?? 0) >= 2);
+  const supersetLabelFor = (group: string | null): string | null => {
+    if (!group || !activeGroups.includes(group)) return null;
+    return `سوپرست ${toPersianDigits(activeGroups.indexOf(group) + 1)}`;
+  };
 
   return (
     <Card style={{ gap: theme.spacing.sm }}>
@@ -83,9 +116,9 @@ export function PlanDayCard({
           </AppText>
           <AppText variant="caption" tone="muted" numberOfLines={1}>
             {[
-              WEEK_DAY_LABELS[day.weekday] ?? null,
+              weekdayLabel(day.weekday),
               `${toPersianDigits(day.exercises.length)} حرکت`,
-              day.scheduledDate ? "تاریخ مشخص" : null,
+              day.scheduledDate ? formatJalaliDate(day.scheduledDate) : null,
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -106,9 +139,16 @@ export function PlanDayCard({
 
           <View style={{ gap: 6 }}>
             <AppText variant="caption" weight="semibold" tone="secondary">
-              روز هفته
+              روز هفته (اختیاری)
             </AppText>
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+              <Button
+                label="آزاد"
+                size="sm"
+                variant={day.weekday === null ? "primary" : "secondary"}
+                disabled={readOnly}
+                onPress={() => onPatch({ weekday: null })}
+              />
               {WEEK_DAY_LABELS.map((label, weekday) => {
                 const active = day.weekday === weekday;
                 return (
@@ -125,25 +165,52 @@ export function PlanDayCard({
             </View>
           </View>
 
+          <JalaliDateField
+            label="تاریخ (اختیاری)"
+            value={day.scheduledDate}
+            onChange={(iso) => onPatch({ scheduledDate: iso })}
+            placeholder="بدون تاریخ"
+            allowClear
+            disabled={readOnly}
+          />
+
           <View style={{ gap: theme.spacing.sm }}>
             {day.exercises.length === 0 ? (
               <AppText variant="caption" tone="muted">
                 برای این روز حرکتی اضافه نشده است.
               </AppText>
             ) : (
-              day.exercises.map((exercise, exerciseIndex) => (
-                <ExerciseRow
-                  key={exercise.key}
-                  exercise={exercise}
-                  index={exerciseIndex}
-                  readOnly={readOnly}
-                  onPatch={(patch) => onPatchExercise(exercise.key, patch)}
-                  onRemove={() => onRemoveExercise(exercise.key)}
-                  onDuplicate={() => onDuplicateExercise(exercise.key)}
-                  thumbnailUrl={exerciseImages?.[exercise.exerciseId]}
-                  displayName={exerciseNames?.[exercise.exerciseId]}
-                />
-              ))
+              day.exercises.map((exercise, exerciseIndex) => {
+                const group = supersetLabelFor(exercise.supersetGroup) ? exercise.supersetGroup : null;
+                const firstOfGroup =
+                  group !== null &&
+                  day.exercises.findIndex((row) => row.supersetGroup === group) === exerciseIndex;
+                return (
+                  <ExerciseRow
+                    key={exercise.key}
+                    exercise={exercise}
+                    index={exerciseIndex}
+                    readOnly={readOnly}
+                    supersetLabel={supersetLabelFor(group)}
+                    supersetLetter={
+                      group ? supersetLetter(supersetPosition(day, group, exercise.key)) || null : null
+                    }
+                    canLinkWithPrevious={exerciseIndex > 0}
+                    onLinkWithPrevious={
+                      onLinkWithPrevious ? () => onLinkWithPrevious(exercise.key) : undefined
+                    }
+                    onUngroup={onUngroup ? () => onUngroup(exercise.key) : undefined}
+                    onDissolve={
+                      firstOfGroup && group && onDissolve ? () => onDissolve(group) : undefined
+                    }
+                    onPatch={(patch) => onPatchExercise(exercise.key, patch)}
+                    onRemove={() => onRemoveExercise(exercise.key)}
+                    onDuplicate={() => onDuplicateExercise(exercise.key)}
+                    thumbnailUrl={exerciseImages?.[exercise.exerciseId]}
+                    displayName={exerciseNames?.[exercise.exerciseId]}
+                  />
+                );
+              })
             )}
 
             {readOnly ? null : (
@@ -175,6 +242,12 @@ function ExerciseRow({
   exercise,
   index,
   readOnly,
+  supersetLabel,
+  supersetLetter,
+  canLinkWithPrevious,
+  onLinkWithPrevious,
+  onUngroup,
+  onDissolve,
   onPatch,
   onRemove,
   onDuplicate,
@@ -184,6 +257,14 @@ function ExerciseRow({
   exercise: PlanExerciseDraft;
   index: number;
   readOnly?: boolean;
+  /** «سوپرست ۱» when the row is in a real group; null = solo. */
+  supersetLabel: string | null;
+  /** A/B/C position inside the group; null = solo. */
+  supersetLetter: string | null;
+  canLinkWithPrevious: boolean;
+  onLinkWithPrevious?: () => void;
+  onUngroup?: () => void;
+  onDissolve?: () => void;
   onPatch: (patch: Partial<PlanExerciseDraft>) => void;
   onRemove: () => void;
   onDuplicate: () => void;
@@ -192,11 +273,25 @@ function ExerciseRow({
 }) {
   const theme = useTheme();
   const [expanded, setExpanded] = useState(false);
+  // Pyramid/variable scheme preview (card #43): a stored list or a
+  // "12-10-8" typed in the reps box resolves to one target per set. Only real
+  // lists preview — a uniform "8-12" would just repeat 8 and is noise. Timed
+  // rows never preview reps, because their duration is the prescription.
+  const repsPreview =
+    exercise.durationSeconds === null
+      ? exercise.repsList?.length
+        ? exercise.repsList
+        : parseRepsList(exercise.reps)
+      : null;
 
   return (
     <View
       style={{
         borderWidth: 1,
+        // Logical start edge: in this RTL app that is the right side, the same
+        // edge the web marks with `border-s-primary`.
+        borderStartWidth: supersetLabel ? 3 : 1,
+        borderStartColor: supersetLabel ? theme.colors.primary : theme.colors.border,
         borderColor: theme.colors.border,
         borderRadius: theme.radius.md,
         padding: theme.spacing.sm,
@@ -204,14 +299,29 @@ function ExerciseRow({
         backgroundColor: theme.colors.surfaceSubtle,
       }}
     >
+      {/* RTL app: `row` lays the first child (artwork) on the right, mirroring
+          the web day rows. `row-reverse` would push the artwork left. */}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <ExerciseThumb url={thumbnailUrl} size={40} />
         <View style={{ flex: 1, gap: 2 }}>
-          <AppText variant="body" weight="medium" numberOfLines={1}>
-            {displayName || exercise.name || exercise.canonicalName}
-          </AppText>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <AppText variant="body" weight="medium" numberOfLines={1} style={{ flexShrink: 1 }}>
+              {displayName || exercise.name || exercise.canonicalName}
+            </AppText>
+            {supersetLabel ? (
+              <Badge
+                label={supersetLetter ? `${supersetLabel} · ${supersetLetter}` : supersetLabel}
+                tone="primary"
+                icon={<Link2 size={10} color={theme.colors.brandInk} strokeWidth={2.2} />}
+              />
+            ) : null}
+          </View>
           <AppText variant="caption" tone="muted" numberOfLines={1}>
-            {`${toPersianDigits(exercise.sets)} ست · ${toPersianDigits(exercise.reps)} تکرار · استراحت ${toPersianDigits(
+            {`${toPersianDigits(exercise.sets)} ست · ${
+              exercise.durationSeconds !== null
+                ? `${toPersianDigits(exercise.durationSeconds)} ثانیه`
+                : `${toPersianDigits(exercise.reps || "—")} تکرار`
+            } · استراحت ${toPersianDigits(
               Math.round(exercise.restSeconds / 60) || 0,
             )} دقیقه`}
           </AppText>
@@ -230,7 +340,7 @@ function ExerciseRow({
               <Input
                 label="ست"
                 value={String(exercise.sets)}
-                onChangeText={(value) => onPatch({ sets: Number(value.replace(/\D/g, "")) || 0 })}
+                onChangeText={(value) => onPatch({ sets: Number(toAsciiDigits(value).replace(/\D/g, "")) || 0 })}
                 keyboardType="number-pad"
                 numeric
                 editable={!readOnly}
@@ -241,10 +351,19 @@ function ExerciseRow({
                 label="تکرار"
                 value={exercise.reps}
                 onChangeText={(reps) => onPatch({ reps })}
-                placeholder="۸-۱۲"
+                placeholder="8-12 یا 12-10-8"
                 numeric
                 editable={!readOnly}
               />
+              {repsPreview ? (
+                <AppText variant="overline" tone="brand" style={{ marginTop: 4 }}>
+                  {ltrIsolate(
+                    resolveRepsPerSet(exercise.reps, repsPreview, exercise.sets)
+                      .map((target) => toPersianDigits(target))
+                      .join(" · "),
+                  )}
+                </AppText>
+              ) : null}
             </View>
           </View>
 
@@ -253,7 +372,7 @@ function ExerciseRow({
               <Input
                 label="استراحت (ثانیه)"
                 value={String(exercise.restSeconds)}
-                onChangeText={(value) => onPatch({ restSeconds: Number(value.replace(/\D/g, "")) || 0 })}
+                onChangeText={(value) => onPatch({ restSeconds: Number(toAsciiDigits(value).replace(/\D/g, "")) || 0 })}
                 keyboardType="number-pad"
                 numeric
                 editable={!readOnly}
@@ -264,7 +383,7 @@ function ExerciseRow({
                 label="زمان اجرا (ثانیه)"
                 value={exercise.durationSeconds === null ? "" : String(exercise.durationSeconds)}
                 onChangeText={(value) => {
-                  const cleaned = value.replace(/\D/g, "");
+                  const cleaned = toAsciiDigits(value).replace(/\D/g, "");
                   onPatch({ durationSeconds: cleaned ? Number(cleaned) : null });
                 }}
                 keyboardType="number-pad"
@@ -281,7 +400,7 @@ function ExerciseRow({
                 label="وزن پیشنهادی (کیلو)"
                 value={exercise.weightKg === null ? "" : String(exercise.weightKg)}
                 onChangeText={(value) => {
-                  const cleaned = value.replace(/[^\d.]/g, "");
+                  const cleaned = toAsciiDigits(value).replace(/[^\d.]/g, "");
                   onPatch({ weightKg: cleaned ? Number(cleaned) : null });
                 }}
                 keyboardType="decimal-pad"
@@ -294,7 +413,7 @@ function ExerciseRow({
                 label="RPE"
                 value={exercise.rpe === null ? "" : String(exercise.rpe)}
                 onChangeText={(value) => {
-                  const cleaned = value.replace(/[^\d.]/g, "");
+                  const cleaned = toAsciiDigits(value).replace(/[^\d.]/g, "");
                   onPatch({ rpe: cleaned ? Number(cleaned) : null });
                 }}
                 keyboardType="decimal-pad"
@@ -326,6 +445,35 @@ function ExerciseRow({
       {readOnly ? null : (
         <View style={{ flexDirection: "row", gap: theme.spacing.sm, flexWrap: "wrap" }}>
           <MetaChip label={`حرکت ${toPersianDigits(index + 1)}`} />
+          {supersetLabel ? (
+            onUngroup ? (
+              <Button
+                label="جدا کردن از سوپرست"
+                variant="ghost"
+                size="sm"
+                icon={Unlink}
+                onPress={onUngroup}
+              />
+            ) : null
+          ) : onLinkWithPrevious ? (
+            <Button
+              label="اتصال به حرکت قبلی"
+              variant="ghost"
+              size="sm"
+              icon={Link2}
+              disabled={!canLinkWithPrevious}
+              onPress={onLinkWithPrevious}
+            />
+          ) : null}
+          {onDissolve ? (
+            <Button
+              label="حذف سوپرست"
+              variant="ghost"
+              size="sm"
+              icon={Unlink}
+              onPress={onDissolve}
+            />
+          ) : null}
           <Button label="تکرار حرکت" variant="ghost" size="sm" icon={Copy} onPress={onDuplicate} />
           <Button label="حذف حرکت" variant="ghost" size="sm" icon={Trash2} onPress={onRemove} />
         </View>
@@ -340,16 +488,55 @@ function ExerciseRow({
  * One debounced catalogue query; tapping a row hands the caller the full library
  * item so the draft keeps its canonical name and muscle labels without a second
  * request.
+ *
+ * Muscle filtering is two-level (card #53): the chips are the server's parent
+ * groups and send `parent_muscle_group`, which expands to every muscle in the
+ * group. Picking one of that group's muscles narrows to a single `muscle`; the
+ * two parameters are never sent together.
  */
-export const MUSCLE_OPTIONS = [
-  { key: "", label: "همه عضلات" },
-  { key: "chest", label: "سینه" },
-  { key: "back", label: "پشت" },
-  { key: "shoulders", label: "سرشانه" },
-  { key: "legs", label: "پاها" },
-  { key: "arms", label: "بازوها" },
-  { key: "core", label: "شکم" },
+
+/**
+ * Offline fallback for the group chips, mirroring the backend taxonomy
+ * (`apps/exercises/taxonomy.py`). Online, `GET /muscles/groups/` overrides
+ * these labels, counts and order — the fallback only keeps a cold/offline picker
+ * usable instead of leaving a coach without filters.
+ */
+const FALLBACK_MUSCLE_GROUPS: readonly Pick<MuscleGroup, "key" | "label_fa" | "label_en">[] = [
+  { key: "chest", label_fa: "سینه", label_en: "Chest" },
+  { key: "back", label_fa: "پشت و زیربغل", label_en: "Back" },
+  { key: "shoulders", label_fa: "شانه", label_en: "Shoulders" },
+  { key: "arms", label_fa: "بازو و ساعد", label_en: "Arms" },
+  { key: "core", label_fa: "مرکز بدن", label_en: "Core" },
+  { key: "legs", label_fa: "پا", label_en: "Legs" },
+  { key: "full_body", label_fa: "کل بدن", label_en: "Full body" },
 ];
+
+/**
+ * Parent group → the `Muscle.body_part` values the backend groups together.
+ *
+ * The groups endpoint exposes labels and counts but not membership, and leaf
+ * suggestions need the mapping before any exercise result exists. It is the
+ * same constant the offline fallback mirrors; a taxonomy change updates one
+ * place here and the parent query itself still resolves entirely server-side.
+ */
+const MUSCLE_GROUP_BODY_PARTS: Record<string, string[]> = {
+  chest: ["سینه"],
+  back: ["پشت"],
+  shoulders: ["سرشانه"],
+  arms: ["بازو", "ساعد"],
+  core: ["مرکز بدن"],
+  legs: ["ران و باسن", "ساق و پا"],
+  full_body: ["کل بدن"],
+};
+
+interface MuscleGroupOption {
+  key: string;
+  label_fa: string;
+  label_en: string;
+  /** Absent on the offline fallback, where showing a fake 0 would be a lie. */
+  exercise_count?: number;
+  bodyParts: string[];
+}
 
 const EQUIPMENT_OPTIONS = [
   { key: "", label: "همه تجهیزات" },
@@ -360,32 +547,87 @@ const EQUIPMENT_OPTIONS = [
   { key: "bodyweight", label: "وزن بدن" },
 ];
 
-export function ExercisePickerSheet({
-  visible,
-  onClose,
-  onSelect,
-}: {
+interface ExercisePickerSheetProps {
   visible: boolean;
   onClose: () => void;
   onSelect: (item: ExerciseLibraryItem) => void;
-}) {
+}
+
+/**
+ * The picker is keyed by visibility on purpose: closing and reopening remounts
+ * the stateful body, which is the reset-on-open rule without a setState effect
+ * cascading renders. A search or parent group from the previous movement must
+ * not leak into the next open.
+ */
+export function ExercisePickerSheet(props: ExercisePickerSheetProps) {
+  return <ExercisePickerSheetBody key={props.visible ? "open" : "closed"} {...props} />;
+}
+
+function ExercisePickerSheetBody({ visible, onClose, onSelect }: ExercisePickerSheetProps) {
   const theme = useTheme();
   const [search, setSearch] = useState("");
-  const [muscle, setMuscle] = useState("");
+  const [parentGroup, setParentGroup] = useState("");
+  const [leafMuscle, setLeafMuscle] = useState("");
   const [equipment, setEquipment] = useState("");
   const [detailItem, setDetailItem] = useState<ExerciseListItem | null>(null);
 
+  const groupsQuery = useQuery({
+    queryKey: ["muscle-groups"],
+    queryFn: api.getMuscleGroups,
+    enabled: visible,
+    staleTime: 60 * 60_000,
+    // A dead network must fall through to the constants promptly; the default
+    // `online` mode pauses the request and leaves the chips absent.
+    networkMode: "always",
+  });
+
+  const groups = useMemo<MuscleGroupOption[]>(() => {
+    const rows: readonly (Pick<MuscleGroup, "key" | "label_fa" | "label_en"> & {
+      exercise_count?: number;
+    })[] = groupsQuery.data?.length ? groupsQuery.data : FALLBACK_MUSCLE_GROUPS;
+    // Server order and labels win; the body-part map only scopes leaf chips.
+    return rows.map((group) => ({
+      ...group,
+      bodyParts: MUSCLE_GROUP_BODY_PARTS[group.key] ?? [],
+    }));
+  }, [groupsQuery.data]);
+
+  const selectedGroup = groups.find((group) => group.key === parentGroup);
+
+  const musclesQuery = useQuery({
+    queryKey: ["muscles"],
+    queryFn: api.getMuscles,
+    enabled: visible && Boolean(parentGroup),
+    staleTime: 60 * 60_000,
+    networkMode: "always",
+  });
+
+  // Leaves are the selected group's own muscles. `muscle` matches the
+  // canonical name, so the chip carries the canonical name as its value and the
+  // Persian translation as its face.
+  const leafMuscles = useMemo(() => {
+    if (!selectedGroup || selectedGroup.bodyParts.length === 0) return [];
+    return (musclesQuery.data ?? []).filter(
+      (muscle) => muscle.body_part && selectedGroup.bodyParts.includes(muscle.body_part),
+    );
+  }, [musclesQuery.data, selectedGroup]);
+
   const query = useQuery({
-    queryKey: ["exercise-picker", search, muscle, equipment],
+    queryKey: ["exercise-picker", search, parentGroup, leafMuscle, equipment],
     queryFn: () =>
       api.getExercises({
         q: search || undefined,
-        muscle: muscle || undefined,
+        // Exactly one muscle scope: a leaf replaces the parent filter, while the
+        // parent chip stays on screen as the scope it was narrowed from.
+        parentMuscleGroup: parentGroup && !leafMuscle ? parentGroup : undefined,
+        muscle: leafMuscle || undefined,
         equipment: equipment || undefined,
         pageSize: 30,
       }),
     enabled: visible,
     staleTime: 5 * 60_000,
+    // Offline should surface an error state, not spin forever on a paused query.
+    networkMode: "always",
   });
 
   const rows = useMemo<ExerciseListItem[]>(() => {
@@ -393,6 +635,25 @@ export function ExercisePickerSheet({
     if (!payload) return [];
     return Array.isArray(payload) ? payload : payload.results;
   }, [query.data]);
+
+  /** Tap a parent chip: select, widen from a leaf, then clear on the third tap. */
+  const pressGroup = (key: string) => {
+    if (parentGroup !== key) {
+      setParentGroup(key);
+      setLeafMuscle("");
+      return;
+    }
+    if (leafMuscle) {
+      setLeafMuscle("");
+      return;
+    }
+    setParentGroup("");
+  };
+
+  const clearMuscleFilter = () => {
+    setParentGroup("");
+    setLeafMuscle("");
+  };
 
   return (
     <>
@@ -406,15 +667,55 @@ export function ExercisePickerSheet({
             autoCorrect={false}
           />
 
-          {/* Muscle Group Filter Chips */}
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 2 }}>
-            {MUSCLE_OPTIONS.map((opt) => {
-              const active = muscle === opt.key;
+          {/* Parent muscle-group chips — server taxonomy, one tap wide */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 6, paddingVertical: 2, alignItems: "center" }}
+          >
+            <Pressable
+              key="all"
+              testID="muscle-group-chip-all"
+              accessibilityRole="button"
+              accessibilityState={{ selected: parentGroup === "" }}
+              onPress={clearMuscleFilter}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: theme.radius.sm,
+                backgroundColor: parentGroup === "" ? theme.colors.primarySubtle : theme.colors.surfaceSubtle,
+                borderWidth: 1,
+                borderColor: parentGroup === "" ? theme.colors.brandInk : theme.colors.border,
+              }}
+            >
+              <AppText
+                variant="caption"
+                weight={parentGroup === "" ? "bold" : "medium"}
+                tone={parentGroup === "" ? "brand" : "secondary"}
+              >
+                همه عضلات
+              </AppText>
+            </Pressable>
+            {groups.map((group) => {
+              const active = parentGroup === group.key;
+              // Count zero is data, not absence: `full_body` ships 0 and must
+              // still render (the server decides the label and the number).
+              const label =
+                typeof group.exercise_count === "number"
+                  ? `${group.label_fa} ${toPersianDigits(group.exercise_count)}`
+                  : group.label_fa;
               return (
                 <Pressable
-                  key={opt.key}
-                  onPress={() => setMuscle(opt.key)}
+                  key={group.key}
+                  testID={`muscle-group-chip-${group.key}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={group.label_fa}
+                  accessibilityState={{ selected: active }}
+                  onPress={() => pressGroup(group.key)}
                   style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 5,
                     paddingHorizontal: 10,
                     paddingVertical: 5,
                     borderRadius: theme.radius.sm,
@@ -424,12 +725,65 @@ export function ExercisePickerSheet({
                   }}
                 >
                   <AppText variant="caption" weight={active ? "bold" : "medium"} tone={active ? "brand" : "secondary"}>
-                    {opt.label}
+                    {label}
                   </AppText>
+                  {active ? (
+                    <Pressable
+                      testID={`muscle-group-clear-${group.key}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`پاک کردن فیلتر ${group.label_fa}`}
+                      onPress={(event) => {
+                        event.stopPropagation();
+                        clearMuscleFilter();
+                      }}
+                      hitSlop={8}
+                    >
+                      <X size={12} color={theme.colors.brandInk} strokeWidth={2.5} />
+                    </Pressable>
+                  ) : null}
                 </Pressable>
               );
             })}
           </ScrollView>
+
+          {/* Leaves of the selected group — narrow from the parent to one muscle */}
+          {selectedGroup && leafMuscles.length > 0 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              testID="muscle-leaf-row"
+              contentContainerStyle={{ gap: 6, paddingVertical: 2, alignItems: "center" }}
+            >
+              <AppText variant="caption" tone="muted">
+                محدود کردن به
+              </AppText>
+              {leafMuscles.map((leaf) => {
+                const active = leafMuscle === leaf.canonical_name;
+                return (
+                  <Pressable
+                    key={leaf.id}
+                    testID={`muscle-leaf-chip-${leaf.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={leaf.localized_name_fa || leaf.canonical_name}
+                    accessibilityState={{ selected: active }}
+                    onPress={() => setLeafMuscle(active ? "" : leaf.canonical_name)}
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                      borderRadius: theme.radius.sm,
+                      backgroundColor: active ? theme.colors.primarySubtle : theme.colors.surfaceSubtle,
+                      borderWidth: 1,
+                      borderColor: active ? theme.colors.brandInk : theme.colors.border,
+                    }}
+                  >
+                    <AppText variant="caption" weight={active ? "bold" : "medium"} tone={active ? "brand" : "secondary"}>
+                      {leaf.localized_name_fa || leaf.canonical_name}
+                    </AppText>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : null}
 
           {/* Equipment Filter Chips */}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 2 }}>
@@ -460,8 +814,12 @@ export function ExercisePickerSheet({
             <AppText variant="caption" tone="muted">
               در حال جست‌وجو…
             </AppText>
+          ) : query.isError && rows.length === 0 ? (
+            <AppText testID="exercise-picker-error" variant="caption" tone="muted">
+              دریافت کتابخانه حرکات ممکن نشد. اتصال اینترنت را بررسی کنید.
+            </AppText>
           ) : rows.length === 0 ? (
-            <AppText variant="caption" tone="muted">
+            <AppText testID="exercise-picker-empty" variant="caption" tone="muted">
               حرکتی با این مشخصات پیدا نشد.
             </AppText>
           ) : (
@@ -594,38 +952,50 @@ function toLibraryItem(item: ExerciseListItem): ExerciseLibraryItem {
  *
  * The dataset ships a start-frame WebP per exercise; when a movement has none (or
  * the object store is unreachable) the row keeps its shape with a dumbbell glyph
- * rather than collapsing or showing a broken-image box.
+ * rather than collapsing or showing a broken-image box. A URL that fails to load
+ * lands on the same glyph, so a stale catalogue entry never leaves a torn image
+ * in a coach's plan.
  */
 function ExerciseThumb({ url, size }: { url?: string | null; size: number }) {
   const theme = useTheme();
-  if (!url) {
-    return (
-      <View
-        style={{
-          width: size,
-          height: size,
-          borderRadius: theme.radius.md,
-          backgroundColor: theme.colors.surfaceSubtle,
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <Dumbbell size={size * 0.45} color={theme.colors.textMuted} strokeWidth={1.8} />
-      </View>
-    );
-  }
+  // Keyed by URL, not a bare boolean: when the row is handed another exercise's
+  // artwork (catalogue refetch, draft edited) the new URL gets its own attempt.
+  const src = url ?? null;
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const showImage = src !== null && failedUrl !== src;
+
   return (
-    <Image
-      source={{ uri: url }}
+    <View
+      testID="exercise-thumb"
       style={{
         width: size,
         height: size,
         borderRadius: theme.radius.md,
         backgroundColor: theme.colors.surfaceSubtle,
+        overflow: "hidden",
+        alignItems: "center",
+        justifyContent: "center",
       }}
-      contentFit="cover"
-      transition={120}
-      cachePolicy="memory-disk"
-    />
+    >
+      {src && showImage ? (
+        <Image
+          testID="exercise-thumb-image"
+          source={{ uri: src }}
+          style={{ width: size, height: size }}
+          contentFit="cover"
+          transition={120}
+          cachePolicy="memory-disk"
+          accessible={false}
+          onError={() => setFailedUrl(src)}
+        />
+      ) : (
+        <Dumbbell
+          testID="exercise-thumb-fallback"
+          size={size * 0.45}
+          color={theme.colors.textMuted}
+          strokeWidth={1.8}
+        />
+      )}
+    </View>
   );
 }

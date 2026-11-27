@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { router, useLocalSearchParams } from "expo-router";
 import { ArrowRight, Plus, Save, Users } from "lucide-react-native";
-import { useEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useRef, useState } from "react";
 import { BackHandler, View } from "react-native";
 
 import { AppScreen } from "@/components/AppScreen";
@@ -12,8 +12,11 @@ import { Dialog, Sheet, useSnackbar } from "@/components/ui/overlay";
 import { Badge, Card, EmptyState, MetaChip, SectionHeader } from "@/components/ui/surface";
 import { AppText } from "@/components/ui/text";
 import { ExercisePickerSheet, PlanDayCard } from "@/features/training/PlanDayCard";
+import { ScheduleModePicker } from "@/features/training/ScheduleModePicker";
+import { claimBuilderTab, resolveBuilderTabIntent } from "@/features/training/builderTab";
 import { useClients, usePlanTemplate } from "@/hooks/queries";
 import { useExerciseCatalogueSlice } from "@/hooks/useExerciseArtwork";
+import { planDraftSignature, usePlanDraftAutosave } from "@/hooks/usePlanDraftAutosave";
 import { useRequireRole } from "@/hooks/useRequireRole";
 import * as api from "@/services/api/endpoints";
 import { qk } from "@/services/query";
@@ -29,17 +32,32 @@ import {
   duplicateDay,
   duplicateExercise,
   emptyTemplateMeta,
+  formatJalaliDate,
   goalLabel,
   hasMetaErrors,
   hydrateTemplateDays,
   hydrateTemplateMeta,
+  newSupersetGroup,
+  templateScheduleMode,
   toPersianDigits,
   validateTemplateMeta,
   validateWorkoutDays,
   type PlanDayDraft,
   type PlanTemplateMetaDraft,
+  type ScheduleMode,
 } from "@bashgino/domain";
 import type { ExerciseLibraryItem } from "@bashgino/domain";
+
+/**
+ * Partial-save copy (#65, mirrors the web builder's assignment catch): the
+ * content PATCH already committed, so the coach must be told the plan itself is
+ * safe and only the assignment needs a retry — never the generic save failure.
+ */
+function assignmentSaveErrorMessage(error: unknown): string {
+  const reason =
+    error instanceof Error && error.message.trim() ? error.message.trim() : "دوباره تلاش کنید.";
+  return `برنامه ذخیره شد، اما تخصیص شاگردان انجام نشد: ${reason}`;
+}
 
 /**
  * Reusable training template editor.
@@ -53,7 +71,11 @@ export default function TrainingBuilderScreen() {
 
   const theme = useTheme();
   const orgId = useOrgId();
-  const { id, new: isNewParam } = useLocalSearchParams<{ id: string; new?: string }>();
+  const { id, new: isNewParam, tab } = useLocalSearchParams<{
+    id: string;
+    new?: string;
+    tab?: string | string[];
+  }>();
   const templateId = typeof id === "string" ? id : undefined;
   const isNewPlan = isNewParam === "1";
   const { show } = useSnackbar();
@@ -64,6 +86,9 @@ export default function TrainingBuilderScreen() {
 
   const [meta, setMeta] = useState<PlanTemplateMetaDraft>(emptyTemplateMeta());
   const [days, setDays] = useState<PlanDayDraft[]>([]);
+  // The mode is preserved, never reset: the phone editor edits days, not the
+  // plan's calendar shape (that toggle lives in the web Training Days tab).
+  const [scheduleMode, setScheduleMode] = useState<ScheduleMode>("WEEKLY");
   const [metaOpen, setMetaOpen] = useState(false);
   const [pickerDay, setPickerDay] = useState<string | null>(null);
   // One catalogue request for every exercise in the draft, so each row shows the
@@ -77,24 +102,55 @@ export default function TrainingBuilderScreen() {
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
-  const hydratedFor = useRef<string | null>(null);
+  // The id whose server document is currently in `days`/`meta`/`scheduleMode`/
+  // `assignees`. A state (not a ref) because the draft autosave has to *render*
+  // with the bit: a write may only start once this equals the route id.
+  const [hydratedId, setHydratedId] = useState<string | null>(null);
 
-  const readOnly = query.data ? query.data.can_manage === false : false;
+  // `null` while the template loads: the `info` shortcut has to wait for this
+  // bit instead of assuming the coach may edit, so a read-only plan never pops
+  // the meta sheet once the data lands. `readOnly` itself stays a boolean for
+  // the rest of the screen.
+  const readOnlySignal: boolean | null = query.data ? query.data.can_manage === false : null;
+  const readOnly = readOnlySignal === true;
+
+  // Library section shortcuts arrive as a one-shot `?tab=` param: info opens
+  // the meta sheet (when the coach may edit), students/trainees opens the
+  // assignment sheet, days is the default scroll (the phone editor is a single
+  // scroll, not tabs), and anything unknown is a plain scroll too.
+  const consumedTabRef = useRef(false);
+  useEffect(() => {
+    const intent = claimBuilderTab(consumedTabRef, resolveBuilderTabIntent(tab, readOnlySignal));
+    if (intent === "meta") {
+      // A synchronous setState here is the cascading render that
+      // react-hooks/set-state-in-effect forbids; a transition is the minimal
+      // way to open the sheet from a navigation input without that cascade.
+      startTransition(() => setMetaOpen(true));
+    } else if (intent === "assign") {
+      startTransition(() => setAssignOpen(true));
+    }
+  }, [tab, readOnlySignal]);
 
   useEffect(() => {
     if (!query.data) return;
-    if (hydratedFor.current === query.data.id) return;
-    hydratedFor.current = query.data.id;
-    setMeta(hydrateTemplateMeta(query.data));
-    setDays(hydrateTemplateDays(query.data));
-    const ids = (query.data.assignments ?? []).map(
-      (row: { client_profile: string; is_active?: boolean }) => row.client_profile,
-    );
-    setAssignees(ids);
-    setServerAssignees(ids);
-    setDirty(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query.data]);
+    if (hydratedId === query.data.id) return;
+    // A transition, not a direct setState cascade: hydration is the "server
+    // document landed" update, and the editor can take it one low-priority
+    // render later (the same reason the `?tab=` shortcut below uses one).
+    const template = query.data;
+    startTransition(() => {
+      setMeta(hydrateTemplateMeta(template));
+      setDays(hydrateTemplateDays(template));
+      setScheduleMode(templateScheduleMode(template));
+      const ids = (template.assignments ?? []).map(
+        (row: { client_profile: string; is_active?: boolean }) => row.client_profile,
+      );
+      setAssignees(ids);
+      setServerAssignees(ids);
+      setDirty(false);
+      setHydratedId(template.id);
+    });
+  }, [query.data, hydratedId]);
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -105,6 +161,70 @@ export default function TrainingBuilderScreen() {
     return () => subscription.remove();
   }, [dirty]);
 
+  // Card #44 — mirror every confirmed edit into AsyncStorage and offer back a
+  // draft the previous session never saved. The master switch is "explicitly
+  // editable" (`readOnlySignal === false`), so nothing is read or written until
+  // the server has said the coach may edit, and `hydratedId` separately gates
+  // every write until the editor actually holds this template's document.
+  const autosave = usePlanDraftAutosave({
+    templateId: templateId ?? "",
+    days,
+    meta,
+    scheduleMode,
+    assignees,
+    dirty,
+    hydrated: hydratedId !== null && hydratedId === templateId,
+    enabled: readOnlySignal === false,
+  });
+  const { snapshot: draftSnapshot, dismiss: dismissDraft } = autosave;
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  // One offer per stored draft per screen: dismissing it is session-only, and a
+  // later edit must not pop the dialog again.
+  const offeredDraftRef = useRef<string | null>(null);
+
+  // Server hydrate → snapshot check → offer only when the draft differs.
+  useEffect(() => {
+    if (!draftSnapshot || readOnly || hydratedId !== draftSnapshot.templateId) return;
+    const offer = `${draftSnapshot.templateId}@${draftSnapshot.savedAt}`;
+    if (offeredDraftRef.current === offer) return;
+    offeredDraftRef.current = offer;
+    if (planDraftSignature(draftSnapshot) === planDraftSignature({ days, meta, scheduleMode, assignees })) {
+      // Nothing to recover: the stored draft already matches the server.
+      dismissDraft();
+      return;
+    }
+    startTransition(() => setRestoreOpen(true));
+  }, [draftSnapshot, dismissDraft, readOnly, hydratedId, days, meta, scheduleMode, assignees]);
+
+  /** Apply the stored draft: pause the mirror, replace the editor state, mark it dirty and resume. The storage entry stays (the next write refreshes it). */
+  const applyDraft = () => {
+    const draft = autosave.snapshot;
+    if (!draft) {
+      setRestoreOpen(false);
+      return;
+    }
+    autosave.pause();
+    setRestoreOpen(false);
+    setDays(draft.days);
+    setMeta(draft.meta);
+    setScheduleMode(draft.scheduleMode);
+    setAssignees(draft.assignees);
+    setDirty(true);
+    setSaveError(null);
+    autosave.resume();
+  };
+
+  /** Quiet action next to the dialog copy: throw the stored draft away, keep the editor. */
+  const discardDraft = () => {
+    autosave.clear();
+    setRestoreOpen(false);
+  };
+
+  const dismissDraftOffer = () => {
+    autosave.dismiss();
+    setRestoreOpen(false);
+  };
+
   const touch = () => setDirty(true);
 
   const patchDay = (dayKey: string, patch: Partial<PlanDayDraft>) => {
@@ -113,7 +233,7 @@ export default function TrainingBuilderScreen() {
   };
 
   const addDay = () => {
-    setDays((current) => [...current, createDay(current)]);
+    setDays((current) => [...current, createDay(current, scheduleMode)]);
     touch();
   };
 
@@ -142,34 +262,114 @@ export default function TrainingBuilderScreen() {
     touch();
   };
 
+  /** Detach a set of rows from any group, or put them all in `group`. */
+  const setExerciseGroup = (dayKey: string, exerciseKeys: string[], group: string | null) => {
+    const keys = new Set(exerciseKeys);
+    setDays((current) =>
+      current.map((day) =>
+        day.key === dayKey
+          ? {
+              ...day,
+              exercises: day.exercises.map((exercise) =>
+                keys.has(exercise.key) ? { ...exercise, supersetGroup: group } : exercise,
+              ),
+            }
+          : day,
+      ),
+    );
+    touch();
+  };
+
+  /** A superset needs two legs — one row is never a group (shared rule). */
+  const groupSuperset = (dayKey: string, exerciseKeys: string[]) => {
+    if (new Set(exerciseKeys).size < 2) return null;
+    const group = newSupersetGroup();
+    setExerciseGroup(dayKey, exerciseKeys, group);
+    return group;
+  };
+
+  const ungroupExercise = (dayKey: string, exerciseKey: string) => {
+    setExerciseGroup(dayKey, [exerciseKey], null);
+  };
+
+  const dissolveSuperset = (dayKey: string, group: string) => {
+    setDays((current) =>
+      current.map((day) =>
+        day.key === dayKey
+          ? {
+              ...day,
+              exercises: day.exercises.map((exercise) =>
+                exercise.supersetGroup === group ? { ...exercise, supersetGroup: null } : exercise,
+              ),
+            }
+          : day,
+      ),
+    );
+    touch();
+  };
+
+  /**
+   * Link a row to the one above it: joins the previous row's group when it has
+   * one (a third/fourth leg), otherwise starts a fresh two-row group.
+   */
+  const linkWithPrevious = (dayKey: string, exerciseKey: string) => {
+    const day = days.find((entry) => entry.key === dayKey);
+    if (!day) return;
+    const index = day.exercises.findIndex((exercise) => exercise.key === exerciseKey);
+    const previous = index > 0 ? day.exercises[index - 1] : null;
+    if (!previous) return;
+    if (previous.supersetGroup) {
+      setExerciseGroup(dayKey, [exerciseKey], previous.supersetGroup);
+      return;
+    }
+    groupSuperset(dayKey, [previous.key, exerciseKey]);
+  };
+
   const save = useMutation({
     mutationFn: async () => {
       const metaCheck = validateTemplateMeta(meta);
       if (!metaCheck.valid) throw new Error(metaCheck.name ?? "اطلاعات برنامه معتبر نیست.");
-      const dayCheck = validateWorkoutDays(days);
+      const dayCheck = validateWorkoutDays(days, { scheduleMode });
       if (!dayCheck.valid) throw new Error("برای ذخیره، پارامترهای نامعتبر روزهای تمرینی را اصلاح کنید.");
 
       const saved = await api.updatePlanTemplate(orgId as string, templateId as string, {
-        ...buildTemplatePayload(meta, days),
+        ...buildTemplatePayload(meta, days, scheduleMode),
       });
 
       // Assignment runs only after the content is saved, and only when the plan
       // actually has a day with an exercise — otherwise the server would refuse.
+      // A rejected assignment must not masquerade as a failed save: the content
+      // PATCH already committed, so the coach is told exactly that (web parity)
+      // and stays on the editor with the draft dirty for a retry (#65).
       const canAssign = days.some((day) => day.exercises.length > 0);
       if (canAssign) {
-        await api.setPlanTemplateAssignments(orgId as string, templateId as string, {
-          client_profile_ids: assignees,
-          sync_content: true,
-        });
+        try {
+          await api.setPlanTemplateAssignments(orgId as string, templateId as string, {
+            client_profile_ids: assignees,
+            sync_content: true,
+          });
+        } catch (error) {
+          setDirty(true);
+          throw new Error(assignmentSaveErrorMessage(error));
+        }
         setServerAssignees(assignees);
       }
       return saved;
     },
     onSuccess: () => {
+      // The server now holds this document, so the recovery entry has served
+      // its purpose: drop it before the screen navigates away. A partial save
+      // never reaches this branch (the assignment error throws first), which is
+      // exactly what keeps the draft alive for the retry.
+      autosave.clear();
       setDirty(false);
       void queryClient.invalidateQueries({ queryKey: ["plan-templates", orgId] });
       void queryClient.invalidateQueries({ queryKey: qk.planTemplate(orgId, templateId ?? "") });
-      if (isNewPlan) {
+      // A completed save-and-assign ends back on the Training menu (#65); a
+      // plain content save stays on the editor with a snackbar. Failures never
+      // navigate (onError below leaves the error context in place).
+      const didAssign = days.some((day) => day.exercises.length > 0) && assignees.length > 0;
+      if (isNewPlan || didAssign) {
         router.replace(`/training?saved=${encodeURIComponent(meta.name.trim())}` as never);
         return;
       }
@@ -207,12 +407,15 @@ export default function TrainingBuilderScreen() {
       footer={
         readOnly ? null : (
           <Button
-            label="ذخیره برنامه"
+            label={assignees.length > 0 && exerciseCount > 0 ? "ذخیره و تخصیص" : "ذخیره برنامه"}
             size="lg"
             icon={Save}
             fullWidth
             loading={save.isPending}
             onPress={() => {
+              // The Button is disabled while loading, but a tap that lands in
+              // the same frame can still reach this handler (#65).
+              if (save.isPending) return;
               setSaveError(null);
               save.mutate();
             }}
@@ -268,6 +471,15 @@ export default function TrainingBuilderScreen() {
           </View>
         )}
       </Card>
+
+      <ScheduleModePicker
+        value={scheduleMode}
+        onChange={(mode) => {
+          setScheduleMode(mode);
+          touch();
+        }}
+        disabled={readOnly}
+      />
 
       <View style={{ gap: theme.spacing.sm }}>
         <SectionHeader title="روزهای تمرینی" hint={`${toPersianDigits(days.length)} روز`} />
@@ -337,6 +549,9 @@ export default function TrainingBuilderScreen() {
                 );
                 touch();
               }}
+              onLinkWithPrevious={(exerciseKey) => linkWithPrevious(day.key, exerciseKey)}
+              onUngroup={(exerciseKey) => ungroupExercise(day.key, exerciseKey)}
+              onDissolve={(group) => dissolveSuperset(day.key, group)}
             />
           ))
         )}
@@ -382,7 +597,7 @@ export default function TrainingBuilderScreen() {
           />
         }
       >
-        <View style={{ gap: theme.spacing.sm }}>
+        <View testID="plan-meta-sheet" style={{ gap: theme.spacing.sm }}>
           <Input label="عنوان برنامه" required value={meta.name} onChangeText={(name) => setMeta({ ...meta, name })} />
           <Input
             label="توضیح"
@@ -486,6 +701,30 @@ export default function TrainingBuilderScreen() {
           )}
         </View>
       </Sheet>
+
+      <Dialog
+        visible={restoreOpen && draftSnapshot !== null && !readOnly}
+        title="پیش‌نویس ذخیره‌نشده"
+        message={
+          draftSnapshot
+            ? `آخرین ویرایش ذخیره‌نشدهٔ این برنامه در ${formatJalaliDate(draftSnapshot.savedAt, {
+                showTime: true,
+              })} ثبت شده است. با بازیابی، روزها، اطلاعات برنامه و تخصیص‌ها به همان نسخه برمی‌گردند.`
+            : undefined
+        }
+        confirmLabel="بازیابی پیش‌نویس"
+        cancelLabel="نادیده گرفتن"
+        onCancel={dismissDraftOffer}
+        onConfirm={applyDraft}
+      >
+        <Button
+          label="حذف پیش‌نویس"
+          variant="ghost"
+          size="sm"
+          onPress={discardDraft}
+          style={{ alignSelf: "flex-start" }}
+        />
+      </Dialog>
 
       <Dialog
         visible={leaveOpen}

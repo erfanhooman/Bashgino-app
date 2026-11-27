@@ -3,11 +3,12 @@ import { CalendarClock, ChevronLeft, Dumbbell, History } from "lucide-react-nati
 import { View } from "react-native";
 
 import { AppScreen } from "@/components/AppScreen";
+import { OfflineStatusLine } from "@/components/offline/OfflineStatus";
 import { Button } from "@/components/ui/button";
 import { ErrorState, SkeletonCard } from "@/components/ui/layout";
 import { Badge, Card, EmptyState, MetaChip, SectionHeader } from "@/components/ui/surface";
 import { AppText } from "@/components/ui/text";
-import { useTodayWorkout, useWorkoutSchedule } from "@/hooks/queries";
+import { useOfflineWorkoutHub } from "@/hooks/useOfflineWorkout";
 import { useOrgId } from "@/store/session";
 import { useTheme } from "@/theme";
 import { formatJalaliDate, toPersianDigits, weekdayNameFa } from "@bashgino/domain";
@@ -29,8 +30,8 @@ const isoToday = () => {
 export default function WorkoutHubScreen() {
   const theme = useTheme();
   const orgId = useOrgId();
-  const today = useTodayWorkout(orgId, isoToday());
-  const schedule = useWorkoutSchedule(orgId);
+  const { today, schedule, pack, packLoaded, packStale, isOfflineFallback } =
+    useOfflineWorkoutHub(orgId, isoToday());
 
   const upcoming = (schedule.data?.occurrences ?? [])
     .filter((occurrence) => !occurrence.is_today && occurrence.status === "SCHEDULED")
@@ -49,9 +50,11 @@ export default function WorkoutHubScreen() {
       }}
       contentContainerStyle={{ gap: theme.spacing.lg }}
     >
-      {today.isLoading ? (
+      <OfflineStatusLine pack={pack} stale={packStale} usingPack={isOfflineFallback} />
+
+      {today.isLoading || (!today.data && !today.isError && !packLoaded) ? (
         <SkeletonCard rows={3} />
-      ) : today.isError ? (
+      ) : today.isError && !today.data ? (
         <ErrorState message="برنامه امروز بارگذاری نشد." onRetry={() => void today.refetch()} />
       ) : day ? (
         <Card variant="inverse" style={{ gap: theme.spacing.md }}>
@@ -106,14 +109,14 @@ export default function WorkoutHubScreen() {
           }
         />
 
-        {schedule.isLoading ? (
+        {schedule.isLoading || (!schedule.data && !schedule.isError && !packLoaded) ? (
           <SkeletonCard rows={4} />
-        ) : schedule.isError ? (
+        ) : schedule.isError && !schedule.data ? (
           <ErrorState message="تقویم تمرین بارگذاری نشد." onRetry={() => void schedule.refetch()} />
         ) : upcoming.length === 0 ? (
           <Card style={{ gap: 4 }}>
             <AppText variant="caption" tone="secondary">
-              جلسه بعدی در بازه دو هفته آینده برنامه‌ریزی نشده است.
+              جلسه بعدی در بازه سه هفته آینده برنامه‌ریزی نشده است.
             </AppText>
           </Card>
         ) : (

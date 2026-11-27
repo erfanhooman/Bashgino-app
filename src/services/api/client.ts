@@ -41,13 +41,22 @@ export class ApiError extends Error {
   status: number;
   code?: string;
   fieldErrors?: ApiErrorBody["field_errors"];
+  /** Seconds the server asked the client to wait (429 `Retry-After`). */
+  retryAfterSeconds?: number;
 
-  constructor(message: string, status: number, code?: string, fieldErrors?: ApiErrorBody["field_errors"]) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    fieldErrors?: ApiErrorBody["field_errors"],
+    retryAfterSeconds?: number,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.fieldErrors = fieldErrors;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -179,25 +188,160 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
   }
 }
 
-function messageFromBody(body: unknown, status: number): string {
-  if (body && typeof body === "object") {
-    const record = body as ApiErrorBody;
-    if (record.messages?.fa) return record.messages.fa;
-    if (record.message_fa) return record.message_fa;
-    if (typeof record.message === "string" && record.message) return record.message;
-    if (typeof record.detail === "string") return record.detail;
-    const firstField = record.field_errors ? Object.values(record.field_errors)[0] : null;
-    if (typeof firstField === "string") return firstField;
-    if (Array.isArray(firstField) && typeof firstField[0] === "string") return firstField[0];
-    if (firstField && typeof firstField === "object" && "fa" in firstField && firstField.fa) {
-      return String(firstField.fa);
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function hasPersian(text: string): boolean {
+  return /[\u0600-\u06FF]/.test(text);
+}
+
+/**
+ * The API wraps every auth/billing failure as `{ error: { code, message_fa, … } }`.
+ * Reading the envelope's top level instead of `error` silently discards the real
+ * message, which is how "wrong password" used to surface as a session or network
+ * error. Every reader below goes through this.
+ */
+function unwrapErrorBody(body: unknown): ApiErrorBody {
+  const record = asRecord(body);
+  if (!record) return {};
+  return (asRecord(record.error) ?? record) as ApiErrorBody;
+}
+
+/** First usable string in a value that may be a string, list or {fa,en} pair. */
+function firstText(value: unknown): string | null {
+  if (typeof value === "string") return value.trim() || null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const text = firstText(item);
+      if (text) return text;
+    }
+    return null;
+  }
+  const record = asRecord(value);
+  if (record) {
+    for (const key of ["fa", "en"]) {
+      const text = record[key];
+      if (typeof text === "string" && text.trim()) return text.trim();
     }
   }
-  if (status === 401) return "نشست شما منقضی شده است. دوباره وارد شوید.";
+  return null;
+}
+
+function fieldErrorMessage(value: unknown): string | null {
+  const record = asRecord(value);
+  if (!record) return null;
+  for (const entry of Object.values(record)) {
+    const text = firstText(entry);
+    if (text) return text;
+  }
+  return null;
+}
+
+export const NETWORK_ERROR_MESSAGE = "ارتباط با سرور برقرار نشد. اتصال اینترنت خود را بررسی کنید.";
+export const AUTH_INVALID_CREDENTIALS_MESSAGE =
+  "اطلاعات ورود نادرست است. شماره موبایل و رمز عبور را بررسی کنید.";
+export const RATE_LIMITED_MESSAGE = "تعداد تلاش‌های ناموفق زیاد است. لطفاً کمی بعد دوباره تلاش کنید.";
+export const SERVICE_UNAVAILABLE_MESSAGE = "سرویس موقتاً در دسترس نیست. کمی بعد دوباره تلاش کنید.";
+const UNKNOWN_ERROR_MESSAGE = "خطای ناشناخته رخ داده است. لطفاً مجدداً تلاش کنید.";
+
+/** Persian copy for codes that can arrive without a `message_fa`. */
+const ERROR_CODE_MESSAGES: Record<string, string> = {
+  INVALID_CREDENTIALS: AUTH_INVALID_CREDENTIALS_MESSAGE,
+  AUTHENTICATION_REQUIRED: "برای ادامه باید وارد حساب کاربری شوید.",
+  // DRF's `NotAuthenticated.default_code` wins over the handler's mapping in
+  // this backend, so an anonymous 401 actually arrives with this code.
+  NOT_AUTHENTICATED: "برای ادامه باید وارد حساب کاربری شوید.",
+  SESSION_EXPIRED: "نشست شما منقضی شده است. دوباره وارد شوید.",
+  TOO_MANY_ATTEMPTS: RATE_LIMITED_MESSAGE,
+  PERMISSION_DENIED: "اجازه انجام این کار را ندارید.",
+  RESOURCE_NOT_FOUND: "موردی یافت نشد.",
+  VALIDATION_ERROR: "مقادیر ارسال‌شده معتبر نیستند.",
+  SERVICE_UNAVAILABLE: SERVICE_UNAVAILABLE_MESSAGE,
+  PAYMENTS_DISABLED: "پرداخت آنلاین هنوز فعال نشده است. لطفاً بعداً دوباره تلاش کنید.",
+  NETWORK_ERROR: NETWORK_ERROR_MESSAGE,
+};
+
+/** Common raw validator/API strings, mirroring the web's translator. */
+const ENGLISH_MESSAGE_PATTERNS: [RegExp, string][] = [
+  [
+    /invalid credentials|no active account/i,
+    "اطلاعات ورود نادرست است. شماره موبایل و رمز عبور را بررسی کنید.",
+  ],
+  [/already exists/i, "حساب کاربری با این مشخصات قبلاً ثبت‌نام کرده است."],
+  [/this field is required|this field may not be blank/i, "تکمیل این فیلد الزامی است."],
+  [/this field may not be null/i, "این فیلد نمی‌تواند خالی باشد."],
+  [/too many requests|throttl/i, "تعداد درخواست‌ها بیش از حد مجاز است. لطفاً کمی صبر کنید."],
+  [/session expired|token .*expired/i, "نشست شما منقضی شده است. دوباره وارد شوید."],
+  [/permission denied|forbidden|not allowed/i, "اجازه انجام این کار را ندارید."],
+  [/not found/i, "موردی یافت نشد."],
+  [/enter a valid phone|phone number/i, "شماره موبایل معتبر نیست."],
+  [/password/i, "رمز عبور معتبر نیست."],
+];
+
+/** Never leak English into the Persian UI; map known copy, else say unknown. */
+function toPersianMessage(text: string | null): string | null {
+  if (!text) return null;
+  if (hasPersian(text)) return text;
+  for (const [pattern, persian] of ENGLISH_MESSAGE_PATTERNS) {
+    if (pattern.test(text)) return persian;
+  }
+  return null;
+}
+
+/** Exported for the error-contract tests; only `apiRequest` calls it in app code. */
+export function messageFromBody(body: unknown, status: number): string {
+  const record = unwrapErrorBody(body);
+  const messages = asRecord(record.messages);
+
+  const direct =
+    toPersianMessage(typeof messages?.fa === "string" ? messages.fa : null) ??
+    toPersianMessage(typeof record.message_fa === "string" ? record.message_fa : null) ??
+    toPersianMessage(typeof record.message === "string" ? record.message : null) ??
+    toPersianMessage(typeof record.detail === "string" ? record.detail : null);
+  if (direct) return direct;
+
+  const field = toPersianMessage(fieldErrorMessage(record.field_errors));
+  if (field) return field;
+
+  const code = typeof record.code === "string" ? record.code : "";
+  if (code && ERROR_CODE_MESSAGES[code]) return ERROR_CODE_MESSAGES[code];
+
+  if (status === 401) {
+    // A bare 401 carries no code. Authenticated failures always name
+    // `NOT_AUTHENTICATED` / `SESSION_EXPIRED` (handled above), so the remaining
+    // producer is the anonymous login endpoint: rejected credentials.
+    return AUTH_INVALID_CREDENTIALS_MESSAGE;
+  }
   if (status === 403) return "اجازه انجام این کار را ندارید.";
   if (status === 404) return "موردی یافت نشد.";
+  if (status === 429) return RATE_LIMITED_MESSAGE;
   if (status >= 500) return "خطای سرور. لطفاً بعداً دوباره تلاش کنید.";
-  return "درخواست انجام نشد.";
+  return UNKNOWN_ERROR_MESSAGE;
+}
+
+/**
+ * `Retry-After` arrives either as delta-seconds or as an HTTP date, depending on
+ * the proxy in front of the API. Both forms are valid; unparseable values are
+ * treated as absent so the UI falls back to copy without a countdown.
+ */
+export function parseRetryAfterHeader(value: string | null | undefined): number | null {
+  const raw = value?.trim();
+  if (!raw) return null;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  const timestamp = Date.parse(raw);
+  if (Number.isNaN(timestamp)) return null;
+  return Math.max(0, Math.ceil((timestamp - Date.now()) / 1000));
+}
+
+/** Some gateways put the wait in the JSON body instead of (or with) the header. */
+function retryAfterFromBody(body: ApiErrorBody): number | null {
+  const raw = body.retry_after;
+  if (typeof raw === "number" && Number.isFinite(raw)) return Math.max(0, Math.ceil(raw));
+  if (typeof raw === "string") return parseRetryAfterHeader(raw);
+  return null;
 }
 
 export interface RequestOptions {
@@ -258,12 +402,23 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     await refreshSession();
   }
 
-  let response = await rawRequest(path, options, options.anonymous ? null : tokens.access);
+  /** A transport failure must still reach the UI as a Persian ApiError. */
+  const request = async (authorization: string | null): Promise<Response> => {
+    try {
+      return await rawRequest(path, options, authorization);
+    } catch (error) {
+      // A caller-driven abort (screen unmount, replaced query) is not a failure.
+      if (options.signal?.aborted) throw error;
+      throw new ApiError(NETWORK_ERROR_MESSAGE, 0, "NETWORK_ERROR");
+    }
+  };
+
+  let response = await request(options.anonymous ? null : tokens.access);
 
   if (response.status === 401 && !options.anonymous && !options.noRetry) {
     const refreshed = await refreshSession();
     if (refreshed) {
-      response = await rawRequest(path, options, tokens.access);
+      response = await request(tokens.access);
     } else {
       await clearTokens();
       onSessionExpired?.();
@@ -281,12 +436,15 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   if (!response.ok) {
-    const body = (parsed ?? {}) as ApiErrorBody;
+    const body = unwrapErrorBody(parsed);
+    const retryAfterSeconds =
+      parseRetryAfterHeader(response.headers.get("retry-after")) ?? retryAfterFromBody(body);
     throw new ApiError(
       messageFromBody(parsed, response.status),
       response.status,
       typeof body.code === "string" ? body.code : undefined,
       body.field_errors,
+      retryAfterSeconds ?? undefined,
     );
   }
 

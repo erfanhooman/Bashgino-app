@@ -1,6 +1,6 @@
 import { router, useLocalSearchParams } from "expo-router";
 import { Phone, ShieldCheck } from "lucide-react-native";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -9,10 +9,17 @@ import { Button } from "@/components/ui/button";
 import { FieldError, Input } from "@/components/ui/form";
 import { Card } from "@/components/ui/surface";
 import { AppText, PageTitle } from "@/components/ui/text";
-import { ApiError } from "@/services/api/client";
+import { loginFailure, rateLimitedMessage, type LoginField } from "@/services/api/authErrors";
 import { useSession } from "@/store/session";
 import { useTheme } from "@/theme";
-import { toAsciiDigits } from "@bashgino/domain";
+import { toAsciiDigits, toPersianDigits } from "@bashgino/domain";
+
+interface LoginFailureState {
+  message: string;
+  field: LoginField | null;
+  /** Epoch ms when a 429 lockout ends; null for every other failure. */
+  retryUntil: number | null;
+}
 
 /**
  * Sign-in.
@@ -34,20 +41,41 @@ export default function LoginScreen() {
     return toAsciiDigits(String(prefill)).replace(/[^\d+]/g, "").slice(0, 13);
   });
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(
-    bootstrapError ?? (params.expired ? "نشست شما منقضی شد. دوباره وارد شوید." : null),
-  );
+  const [failure, setFailure] = useState<LoginFailureState | null>(() => {
+    const initial = bootstrapError ?? (params.expired ? "نشست شما منقضی شد. دوباره وارد شوید." : null);
+    return initial ? { message: initial, field: null, retryUntil: null } : null;
+  });
+  const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
 
+  const retryUntil = failure?.retryUntil ?? 0;
+  const retryRemaining = retryUntil > now ? Math.ceil((retryUntil - now) / 1000) : 0;
+  const failureMessage = failure
+    ? failure.retryUntil !== null
+      ? rateLimitedMessage(retryRemaining)
+      : failure.message
+    : null;
+
+  useEffect(() => {
+    if (!retryUntil) return;
+    const timer = setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= retryUntil) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [retryUntil]);
+
   const submit = async () => {
-    setError(null);
+    if (retryRemaining > 0) return;
+    setFailure(null);
     const identifier = toAsciiDigits(phone).trim();
     if (!identifier) {
-      setError("شماره موبایل را وارد کنید.");
+      setFailure({ message: "شماره موبایل را وارد کنید.", field: "identifier", retryUntil: null });
       return;
     }
     if (!password) {
-      setError("رمز عبور را وارد کنید.");
+      setFailure({ message: "رمز عبور را وارد کنید.", field: "password", retryUntil: null });
       return;
     }
 
@@ -56,11 +84,18 @@ export default function LoginScreen() {
       await login(identifier, password);
       router.replace("/dashboard");
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : "ورود انجام نشد. اتصال اینترنت را بررسی کنید.",
-      );
+      // Branch on the transport status: 401 = rejected credentials, 429 =
+      // server lockout with Retry-After, 503 = outage, 0 = no connection.
+      const mapped = loginFailure(err);
+      setFailure({
+        message: mapped.message,
+        field: mapped.field,
+        retryUntil:
+          mapped.retryAfterSeconds !== null && mapped.retryAfterSeconds > 0
+            ? Date.now() + mapped.retryAfterSeconds * 1000
+            : null,
+      });
+      setNow(Date.now());
     } finally {
       setBusy(false);
     }
@@ -98,9 +133,11 @@ export default function LoginScreen() {
             label="شماره موبایل"
             placeholder="09123456789"
             value={phone}
-            onChangeText={(value) =>
-              setPhone(toAsciiDigits(value).replace(/[^\d+]/g, "").slice(0, 13))
-            }
+            error={failure?.field === "identifier" ? failure.message : null}
+            onChangeText={(value) => {
+              setPhone(toAsciiDigits(value).replace(/[^\d+]/g, "").slice(0, 13));
+              if (failure?.field === "identifier") setFailure(null);
+            }}
             keyboardType="phone-pad"
             textContentType="telephoneNumber"
             autoComplete="tel"
@@ -113,7 +150,11 @@ export default function LoginScreen() {
             label="رمز عبور"
             placeholder="رمز عبور خود را وارد کنید"
             value={password}
-            onChangeText={setPassword}
+            error={failure?.field === "password" ? failure.message : null}
+            onChangeText={(value) => {
+              setPassword(value);
+              if (failure?.field === "password") setFailure(null);
+            }}
             secureTextEntry
             secureToggle
             autoCapitalize="none"
@@ -124,9 +165,20 @@ export default function LoginScreen() {
             required
           />
 
-          <FieldError message={error} />
+          <FieldError message={failure && failure.field === null ? failureMessage : null} />
 
-          <Button label="ورود به حساب" onPress={submit} loading={busy} fullWidth size="lg" />
+          <Button
+            label={
+              retryRemaining > 0
+                ? `تلاش دوباره تا ${toPersianDigits(retryRemaining)} ثانیه`
+                : "ورود به حساب"
+            }
+            onPress={submit}
+            loading={busy}
+            disabled={retryRemaining > 0}
+            fullWidth
+            size="lg"
+          />
 
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
             <Pressable

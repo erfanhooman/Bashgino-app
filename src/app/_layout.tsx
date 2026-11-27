@@ -7,6 +7,9 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { SnackbarProvider } from "@/components/ui/overlay";
+import { OfflineSyncBridge } from "@/components/offline/OfflineSyncBridge";
+import { usePushNotifications } from "@/hooks/usePushNotifications";
+import { startNetworkMonitor } from "@/services/offline/network";
 import { queryClient, setupAppStatePlanRefresh } from "@/services/query";
 import { useSession } from "@/store/session";
 import { ThemeProvider, useThemeMode } from "@/theme";
@@ -16,6 +19,8 @@ SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 function RootNavigator() {
   const { isDark } = useThemeMode();
+  // One bridge for token registration, foreground invalidation and tap routing.
+  usePushNotifications();
   return (
     <>
       <StatusBar style={isDark ? "light" : "dark"} />
@@ -74,6 +79,10 @@ export default function RootLayout() {
     };
   }, []);
 
+  // One NetInfo subscription for the whole app; it feeds onlineManager, which
+  // pauses retries while the phone has no signal (card #46, T8).
+  useEffect(() => startNetworkMonitor(), []);
+
   const ready = fontsLoaded && status !== "booting";
 
   useEffect(() => {
@@ -90,6 +99,7 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <ThemeProvider>
             <SnackbarProvider>
+              <OfflineSyncBridge />
               <RootNavigator />
             </SnackbarProvider>
           </ThemeProvider>

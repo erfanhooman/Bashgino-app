@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { router, useLocalSearchParams } from "expo-router";
 import { Apple, Plus, Search, Trash2, Utensils } from "lucide-react-native";
 import { useEffect, useMemo, useState } from "react";
@@ -26,7 +26,7 @@ import {
 } from "@bashgino/domain";
 import type { NutritionTemplate } from "@bashgino/types";
 
-type SortMode = "recent" | "name";
+type SortMode = "recent" | "oldest" | "name";
 
 const stamp = (value: string | undefined) => (value ? new Date(value).getTime() || 0 : 0);
 
@@ -45,6 +45,10 @@ export default function NutritionLibraryScreen() {
 
   const { saved } = useLocalSearchParams<{ saved?: string }>();
   const [search, setSearch] = useState("");
+  // Debounced + trimmed like the web library: without this every keystroke
+  // fired a network query on its own cache key, so typing flashed the
+  // skeleton and stale responses could win the race.
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [sort, setSort] = useState<SortMode>("recent");
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
@@ -52,10 +56,18 @@ export default function NutritionLibraryScreen() {
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<NutritionTemplate | null>(null);
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const query = useQuery({
-    queryKey: qk.nutritionTemplates(orgId, search),
-    queryFn: () => api.getNutritionTemplates(orgId as string, search || undefined),
+    queryKey: qk.nutritionTemplates(orgId, debouncedSearch),
+    queryFn: () => api.getNutritionTemplates(orgId as string, debouncedSearch || undefined),
     enabled: Boolean(orgId),
+    // Keep the previous list on screen while the new filter loads instead of
+    // flashing the skeleton on every keystroke.
+    placeholderData: keepPreviousData,
   });
 
   const rows = query.data ?? [];
@@ -72,6 +84,7 @@ export default function NutritionLibraryScreen() {
   const visible = useMemo(() => {
     const sorted = [...rows];
     if (sort === "name") sorted.sort((a, b) => a.name.localeCompare(b.name, "fa"));
+    else if (sort === "oldest") sorted.sort((a, b) => stamp(a.updated_at) - stamp(b.updated_at));
     else sorted.sort((a, b) => stamp(b.updated_at) - stamp(a.updated_at));
     return sorted;
   }, [rows, sort]);
@@ -201,6 +214,7 @@ export default function NutritionLibraryScreen() {
       <SegmentedTabs
         options={[
           { key: "recent", label: "تازه‌ترین" },
+          { key: "oldest", label: "قدیمی‌ترین" },
           { key: "name", label: "الفبا" },
         ]}
         value={sort}
@@ -213,10 +227,20 @@ export default function NutritionLibraryScreen() {
         <ErrorState message="کتابخانه تغذیه بارگذاری نشد." onRetry={() => void query.refetch()} />
       ) : visible.length === 0 ? (
         <EmptyState
-          title="برنامه غذایی‌ای یافت نشد"
-          description="یک برنامه بسازید تا بتوانید آن را به ورزشکاران تخصیص دهید."
+          title={debouncedSearch ? "برنامه‌ای با این عبارت پیدا نشد" : "برنامه غذایی‌ای یافت نشد"}
+          description={
+            debouncedSearch
+              ? "عبارت جست‌وجو را تغییر دهید یا فیلتر را پاک کنید."
+              : "یک برنامه بسازید تا بتوانید آن را به ورزشکاران تخصیص دهید."
+          }
           icon={<Apple size={24} color={theme.colors.brandInk} strokeWidth={1.8} />}
-          action={<Button label="ساخت برنامه" icon={Plus} onPress={() => setCreateOpen(true)} />}
+          action={
+            debouncedSearch ? (
+              <Button label="پاک کردن جست‌وجو" variant="secondary" onPress={() => setSearch("")} />
+            ) : (
+              <Button label="ساخت برنامه" icon={Plus} onPress={() => setCreateOpen(true)} />
+            )
+          }
         />
       ) : (
         <>

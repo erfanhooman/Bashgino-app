@@ -105,6 +105,9 @@ export function JalaliDateField({
         ) : null}
       </Pressable>
 
+      {/* Mount the sheet only while open: it reads safe-area insets, which
+          crashes test harnesses (and is wasted work) while it is closed. */}
+      {open ? (
       <Sheet
         visible={open}
         onClose={() => setOpen(false)}
@@ -145,6 +148,7 @@ export function JalaliDateField({
           />
         </View>
       </Sheet>
+      ) : null}
     </View>
   );
 }

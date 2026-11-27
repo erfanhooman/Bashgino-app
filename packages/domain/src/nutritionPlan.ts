@@ -11,6 +11,8 @@
  * on both clients, so changing one is a deliberate product change, not a typo.
  */
 
+import { toAsciiDigits } from "./jalali";
+
 export interface ApiNutritionFood {
   food_name: string;
   quantity: string;
@@ -168,7 +170,8 @@ export function emptyMeal(index: number): NutritionMealDraft {
 
 const numberOrNull = (value: string | number | null | undefined): number | null => {
   if (value === null || value === undefined || value === "") return null;
-  const parsed = Number(value);
+  // Boundary normalization: coaches type Persian digits; the API stays ASCII.
+  const parsed = Number(toAsciiDigits(String(value)));
   return Number.isFinite(parsed) ? parsed : null;
 };
 
@@ -210,7 +213,7 @@ export function validateNutritionMeta(
   if (requireName && !name) errors.name = "عنوان برنامه را وارد کنید.";
   else if (name.length > 255) errors.name = "عنوان برنامه حداکثر ۲۵۵ کاراکتر است.";
 
-  const calories = meta.calories.trim();
+  const calories = toAsciiDigits(meta.calories).trim();
   if (calories) {
     const value = Number(calories);
     if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0 || value > 10_000) {
@@ -224,7 +227,7 @@ export function validateNutritionMeta(
     ["fat", meta.fat],
   ];
   for (const [field, raw] of macros) {
-    const value = raw.trim();
+    const value = toAsciiDigits(raw).trim();
     if (!value) continue;
     const parsed = Number(value);
     if (!Number.isFinite(parsed) || parsed < 0 || parsed > 2_000) {
@@ -252,7 +255,7 @@ export function hydrateMeals(meals: ApiNutritionMeal[] | undefined): NutritionMe
   return (meals || []).map((meal) => ({
     key: nutritionDraftKey("meal"),
     name: meal.name || "",
-    time: meal.time_indicator || "",
+    time: normalizeMealTime(meal.time_indicator),
     targetCalories: textNumber(meal.target_calories),
     notes: meal.coach_notes || "",
     isMandatory: meal.is_mandatory !== false,
@@ -298,7 +301,7 @@ export interface NutritionMealPayload {
 export function serializeMeals(meals: NutritionMealDraft[]): NutritionMealPayload[] {
   return meals.map((meal, index) => ({
     name: meal.name.trim() || `وعده ${index + 1}`,
-    time_indicator: meal.time.trim(),
+    time_indicator: normalizeMealTime(meal.time),
     target_calories: numberOrNull(meal.targetCalories),
     coach_notes: meal.notes.trim(),
     is_mandatory: meal.isMandatory,
@@ -314,6 +317,21 @@ export function serializeMeals(meals: NutritionMealDraft[]): NutritionMealPayloa
         alternatives: food.alternatives.trim(),
       })),
   }));
+}
+
+/**
+ * Normalizes a meal-time string to the `HH:MM` shape the pickers read and
+ * write, without changing the storage contract (`time_indicator` stays a short
+ * free string on the API). Persian digits become ASCII, a single-digit hour is
+ * zero-padded, and non-clock text passes through trimmed so legacy values are
+ * never silently dropped.
+ */
+export function normalizeMealTime(value: string | null | undefined): string {
+  const ascii = toAsciiDigits(String(value || "")).trim();
+  if (!ascii) return "";
+  const match = ascii.match(/^([01]?\d|2[0-3]):([0-5]?\d)$/);
+  if (match) return `${match[1]!.padStart(2, "0")}:${match[2]!.padStart(2, "0")}`;
+  return ascii;
 }
 
 export interface NutritionTotals {

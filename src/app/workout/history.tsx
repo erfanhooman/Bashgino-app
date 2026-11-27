@@ -1,40 +1,84 @@
 import { router } from "expo-router";
-import { Activity, Clock, Dumbbell, Flame } from "lucide-react-native";
-import { useMemo } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Activity, Clock, Dumbbell, Flame, Pencil } from "lucide-react-native";
+import { useMemo, useState } from "react";
 import { View } from "react-native";
 
 import { AppScreen } from "@/components/AppScreen";
 import { Button } from "@/components/ui/button";
 import { ErrorState, SkeletonCard, StatTile } from "@/components/ui/layout";
+import { Sheet, useSnackbar } from "@/components/ui/overlay";
 import { Badge, Card, SectionHeader } from "@/components/ui/surface";
 import { AppText } from "@/components/ui/text";
+import { DurationField } from "@/features/workout/DurationField";
+import {
+  manualDurationError,
+  sessionDurationSeconds,
+  type ManualDuration,
+} from "@/features/workout/manualDuration";
 import { useWorkoutSessions } from "@/hooks/queries";
+import { useOnlineStatus } from "@/hooks/useOnlineStatus";
+import { ApiError } from "@/services/api/client";
+import { updateWorkoutSession } from "@/services/api/endpoints";
+import { qk } from "@/services/query";
 import { useOrgId } from "@/store/session";
 import { useTheme } from "@/theme";
 import { formatJalaliDate, toPersianDigits } from "@bashgino/domain";
+import type { WorkoutSessionSummary } from "@bashgino/types";
 
+/**
+ * A known length → «۴۵ دقیقه». Unknown (`null`) is an em-dash: a row whose
+ * duration was never recorded must never read as ۰ (card #51). A hand-logged
+ * value wins over the stopwatch delta — see `sessionDurationSeconds`.
+ */
 const formatDuration = (seconds: number | null) => {
-  if (!seconds) return "—";
-  const minutes = Math.round(seconds / 60);
+  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return "—";
+  const minutes = Math.max(1, Math.round(seconds / 60));
   return `${toPersianDigits(minutes)} دقیقه`;
 };
+
+/**
+ * PATCH failures keep the web client's fa copy. The API's own 400/403/404
+ * sentences are English, and the sheet must stay open so the trainee can fix
+ * the value instead of losing it to a toast.
+ */
+function editErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 400) {
+      return "مدت واردشده معتبر نیست؛ عددی بین ۱ تا ۱۴۴۰ دقیقه بگذار.";
+    }
+    if (error.status === 403) return "اجازهٔ ویرایش این جلسه را نداری.";
+    if (error.status === 404) return "این جلسه پیدا نشد.";
+  }
+  return error instanceof Error ? error.message : "ویرایش مدت انجام نشد.";
+}
 
 /**
  * Practice history.
  *
  * Answers "how much have I actually trained?" with lifetime totals on top,
  * then every logged session grouped by Persian month.
+ *
+ * Card #51: the manually typed length is the row's source of truth and is
+ * editable in place (PATCH /workout-sessions/<id>/), because a trainee who
+ * forgot the stopwatch logs "I trained 50 minutes" after the fact.
  */
 export default function WorkoutHistoryScreen() {
   const theme = useTheme();
   const orgId = useOrgId();
   const query = useWorkoutSessions(orgId, 100);
+  const queryClient = useQueryClient();
+  const { show } = useSnackbar();
+  const online = useOnlineStatus();
 
   const sessions = useMemo(() => query.data ?? [], [query.data]);
   const stats = useMemo(() => {
     const completed = sessions.filter((session) => session.status === "COMPLETED");
     const partial = sessions.length - completed.length;
-    const duration = sessions.reduce((total, session) => total + (session.duration_seconds ?? 0), 0);
+    const duration = sessions.reduce(
+      (total, session) => total + (sessionDurationSeconds(session) ?? 0),
+      0,
+    );
     const volume = sessions.reduce((total, session) => total + (session.total_volume_kg ?? 0), 0);
     const sets = sessions.reduce((total, session) => total + session.completed_set_count, 0);
     return { completed: completed.length, partial, duration, volume, sets };
@@ -51,6 +95,37 @@ export default function WorkoutHistoryScreen() {
     }
     return Array.from(map.entries());
   }, [sessions]);
+
+  // In-place duration edit (card #51). The PATCH answers the updated summary
+  // row, so the cache is patched from it instead of refetching the list.
+  const [editing, setEditing] = useState<WorkoutSessionSummary | null>(null);
+  const [draft, setDraft] = useState<ManualDuration>(null);
+  const draftInvalid = manualDurationError(draft) !== null;
+
+  const openEditor = (session: WorkoutSessionSummary) => {
+    setEditing(session);
+    setDraft(session.duration_minutes ?? null);
+  };
+
+  const save = useMutation({
+    mutationFn: ({ id, minutes }: { id: string; minutes: ManualDuration }) =>
+      updateWorkoutSession(orgId as string, id, { duration_minutes: minutes }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<WorkoutSessionSummary[]>(qk.sessions(orgId), (rows) =>
+        rows ? rows.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)) : rows,
+      );
+      setEditing(null);
+      show("مدت جلسه به‌روز شد.", "success");
+    },
+    onError: (error) => {
+      show(editErrorMessage(error), "error");
+    },
+  });
+
+  const submitEdit = () => {
+    if (!editing) return;
+    save.mutate({ id: editing.id, minutes: draft });
+  };
 
   return (
     <AppScreen
@@ -114,7 +189,13 @@ export default function WorkoutHistoryScreen() {
             <View key={month} style={{ gap: theme.spacing.sm }}>
               <SectionHeader title={month} hint={`${toPersianDigits(rows.length)} جلسه`} />
               {rows.map((session) => (
-                <Card key={session.id} padded={false} style={{ padding: theme.spacing.md, gap: 6 }}>
+                <Card
+                  key={session.id}
+                  padded={false}
+                  onPress={() => openEditor(session)}
+                  accessibilityLabel={`ویرایش مدت جلسه ${session.plan_day_name ?? "تمرین"}`}
+                  style={{ padding: theme.spacing.md, gap: 6 }}
+                >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                     <View
                       style={{
@@ -137,11 +218,18 @@ export default function WorkoutHistoryScreen() {
                       </AppText>
                     </View>
                     <View style={{ alignItems: "flex-end", gap: 3 }}>
-                      {session.status !== "COMPLETED" ? <Badge label="نیمه‌کاره" tone="warning" /> : null}
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                        {session.duration_minutes !== null ? (
+                          <Badge label="دستی" tone="primary" />
+                        ) : null}
+                        {session.status !== "COMPLETED" ? <Badge label="نیمه‌کاره" tone="warning" /> : null}
+                      </View>
                       <AppText variant="overline" tone="muted" numeric>
-                        {toPersianDigits(session.completed_set_count)} ست · {formatDuration(session.duration_seconds)}
+                        {toPersianDigits(session.completed_set_count)} ست ·{" "}
+                        {formatDuration(sessionDurationSeconds(session))}
                       </AppText>
                     </View>
+                    <Pencil size={13} color={theme.colors.textMuted} strokeWidth={2} />
                   </View>
 
                   {session.client_notes ? (
@@ -164,6 +252,54 @@ export default function WorkoutHistoryScreen() {
           ))}
         </View>
       )}
+
+      {/* Card #51 — correct the length of one session, or clear it back to auto. */}
+      <Sheet
+        visible={editing !== null}
+        onClose={() => setEditing(null)}
+        title="مدت جلسه"
+        description={
+          editing
+            ? `${editing.plan_day_name ?? "جلسه تمرین"} · ${formatJalaliDate(editing.started_at, {
+                format: "medium",
+              })}`
+            : undefined
+        }
+        footer={
+          <View style={{ gap: 8 }}>
+            {!online ? (
+              <AppText variant="caption" tone="warning">
+                برای ویرایش مدت جلسه به اینترنت نیاز است.
+              </AppText>
+            ) : null}
+            <Button
+              label="ذخیره"
+              size="lg"
+              loading={save.isPending}
+              disabled={!online || draftInvalid || save.isPending}
+              onPress={submitEdit}
+            />
+            <Button label="انصراف" variant="ghost" onPress={() => setEditing(null)} />
+          </View>
+        }
+      >
+        <View style={{ gap: theme.spacing.md }}>
+          <DurationField
+            value={draft}
+            onChange={setDraft}
+            autoMinutes={
+              editing && editing.duration_minutes === null && editing.duration_seconds !== null
+                ? Math.round(editing.duration_seconds / 60)
+                : null
+            }
+            testID="history-duration-input"
+          />
+          <AppText variant="caption" tone="muted">
+            این مقدار در همین کارت، در تاریخچه و در جمع زمان تمرین اعمال می‌شود. «خودکار» آن را پاک
+            می‌کند تا مدت از زمان شروع و پایان جلسه محاسبه شود.
+          </AppText>
+        </View>
+      </Sheet>
     </AppScreen>
   );
 }
