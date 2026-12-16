@@ -314,15 +314,10 @@ describe("card #61 · schedule ownership (mobile)", () => {
     await fireEvent.press(screen.getByRole("button", { name: "حذف روز" }));
     expect(screen.queryByText("دوشنبه")).toBeNull();
 
-    // save → three days survive, in the order the coach left them.
-    await fireEvent.press(await screen.findByRole("button", { name: "ذخیره و تخصیص" }));
-
-    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1));
-    const [, templateId, payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
-      string,
-      string,
-      SavedPayload,
-    ];
+    // auto-save → three days survive, in the order the coach left them.
+    await waitFor(() => expect(screen.getByText("ذخیره شد")).toBeTruthy(), { timeout: 3000 });
+    const calls = jest.mocked(api.updatePlanTemplate).mock.calls;
+    const [, templateId, payload] = calls[calls.length - 1] as [string, string, SavedPayload];
     expect(templateId).toBe("tpl-1");
     expect(payload.schedule_mode).toBe("WEEKLY");
     expect(payload.days).toHaveLength(3);
@@ -338,14 +333,8 @@ describe("card #61 · schedule ownership (mobile)", () => {
       ["ex-1"],
       ["ex-1"],
     ]);
-
-    // Both trainees survive the same save.
-    await waitFor(() =>
-      expect(api.setPlanTemplateAssignments).toHaveBeenCalledWith("org-1", "tpl-1", {
-        client_profile_ids: ["c1", "c2"],
-        sync_content: true,
-      }),
-    );
+    // Auto-saved content never touches the trainee assignment by itself.
+    expect(api.setPlanTemplateAssignments).not.toHaveBeenCalled();
   });
 
   it("save round-trip keeps N days, M assignments and an EXACT schedule mode", async () => {
@@ -388,9 +377,13 @@ describe("card #61 · schedule ownership (mobile)", () => {
     // Regex, because the formatter separates the year with an RTL-safe space.
     expect(screen.getByText(/۱۹ آبان/)).toBeTruthy();
     expect(screen.getByText(/۲۱ آبان/)).toBeTruthy();
-    await fireEvent.press(await screen.findByRole("button", { name: "ذخیره و تخصیص" }));
 
-    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1));
+    // A harmless metadata edit arms the debounced auto-save.
+    await fireEvent.press(screen.getByRole("button", { name: "ویرایش اطلاعات" }));
+    await fireEvent.changeText(await screen.findByDisplayValue("برنامه قدرتی"), "برنامه قدرتی ۲");
+    await fireEvent.press(screen.getByRole("button", { name: "ذخیره اطلاعات" }));
+
+    await waitFor(() => expect(screen.getByText("ذخیره شد")).toBeTruthy(), { timeout: 3000 });
     const [, , payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
       string,
       string,
@@ -404,19 +397,9 @@ describe("card #61 · schedule ownership (mobile)", () => {
       "2026-11-10",
       "2026-11-12",
     ]);
-
-    await waitFor(() =>
-      expect(api.setPlanTemplateAssignments).toHaveBeenCalledWith("org-1", "tpl-1", {
-        client_profile_ids: ["c1", "c2"],
-        sync_content: true,
-      }),
-    );
-    // A completed save-and-assign returns to the Training menu.
-    await waitFor(() =>
-      expect(router.replace).toHaveBeenCalledWith(
-        `/training?saved=${encodeURIComponent("برنامه قدرتی")}`,
-      ),
-    );
+    // A content save never navigates away and never writes the assignment.
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(api.setPlanTemplateAssignments).not.toHaveBeenCalled();
   });
 
   it("?tab=days lands on the days section by default and opens no sheet", async () => {

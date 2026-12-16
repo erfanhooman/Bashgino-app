@@ -293,9 +293,12 @@ describe("card #42 · builder supersets", () => {
     jest.mocked(api.updatePlanTemplate).mockResolvedValue(stored);
     const screen = await openBuilder(stored);
 
-    await fireEvent.press(screen.getByRole("button", { name: "ذخیره برنامه" }));
+    // Touch the metadata so the debounced auto-save fires (no Save button).
+    await fireEvent.press(screen.getByRole("button", { name: "ویرایش اطلاعات" }));
+    await fireEvent.changeText(await screen.findByDisplayValue("برنامه قدرتی"), "برنامه قدرتی — بازبینی");
+    await fireEvent.press(screen.getByRole("button", { name: "ذخیره اطلاعات" }));
 
-    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1), { timeout: 2500 });
     const [, , payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
       string,
       string,
@@ -321,8 +324,7 @@ describe("card #42 · builder supersets", () => {
     const links = screen.getAllByRole("button", { name: "اتصال به حرکت قبلی" });
     await fireEvent.press(links[1]!);
 
-    await fireEvent.press(await screen.findByRole("button", { name: "ذخیره برنامه" }));
-    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1), { timeout: 2500 });
 
     const [, , payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
       string,

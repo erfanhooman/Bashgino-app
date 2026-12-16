@@ -1,14 +1,14 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { router, useLocalSearchParams } from "expo-router";
-import { ArrowRight, Plus, Save, Users } from "lucide-react-native";
-import { startTransition, useEffect, useRef, useState } from "react";
-import { BackHandler, View } from "react-native";
+import { ArrowRight, Plus, Users } from "lucide-react-native";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { View } from "react-native";
 
 import { AppScreen } from "@/components/AppScreen";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/form";
 import { ErrorState, SkeletonCard } from "@/components/ui/layout";
-import { Dialog, Sheet, useSnackbar } from "@/components/ui/overlay";
+import { Sheet, useSnackbar } from "@/components/ui/overlay";
 import { Badge, Card, EmptyState, MetaChip, SectionHeader } from "@/components/ui/surface";
 import { AppText } from "@/components/ui/text";
 import { ExercisePickerSheet, PlanDayCard } from "@/features/training/PlanDayCard";
@@ -16,7 +16,7 @@ import { ScheduleModePicker } from "@/features/training/ScheduleModePicker";
 import { claimBuilderTab, resolveBuilderTabIntent } from "@/features/training/builderTab";
 import { useClients, usePlanTemplate } from "@/hooks/queries";
 import { useExerciseCatalogueSlice } from "@/hooks/useExerciseArtwork";
-import { planDraftSignature, usePlanDraftAutosave } from "@/hooks/usePlanDraftAutosave";
+import { usePlanAutoSave } from "@/hooks/usePlanAutoSave";
 import { useRequireRole } from "@/hooks/useRequireRole";
 import * as api from "@/services/api/endpoints";
 import { qk } from "@/services/query";
@@ -32,9 +32,7 @@ import {
   duplicateDay,
   duplicateExercise,
   emptyTemplateMeta,
-  formatJalaliDate,
   goalLabel,
-  hasMetaErrors,
   hydrateTemplateDays,
   hydrateTemplateMeta,
   newSupersetGroup,
@@ -42,42 +40,41 @@ import {
   toPersianDigits,
   validateTemplateMeta,
   validateWorkoutDays,
+  type ExerciseLibraryItem,
   type PlanDayDraft,
   type PlanTemplateMetaDraft,
   type ScheduleMode,
 } from "@bashgino/domain";
-import type { ExerciseLibraryItem } from "@bashgino/domain";
 
 /**
- * Partial-save copy (#65, mirrors the web builder's assignment catch): the
- * content PATCH already committed, so the coach must be told the plan itself is
- * safe and only the assignment needs a retry — never the generic save failure.
+ * Assignment failures are their own message: the content is already auto-saved
+ * server-side, so only the trainee copies need a retry.
  */
-function assignmentSaveErrorMessage(error: unknown): string {
+function assignmentApplyErrorMessage(error: unknown): string {
   const reason =
     error instanceof Error && error.message.trim() ? error.message.trim() : "دوباره تلاش کنید.";
-  return `برنامه ذخیره شد، اما تخصیص شاگردان انجام نشد: ${reason}`;
+  return `اعمال تخصیص شاگردان انجام نشد: ${reason}`;
 }
 
 /**
  * Reusable training template editor.
  *
  * Same document contract as the web builder: meta + `days[]`, each day carrying
- * its exercises with the full prescription (sets, reps, timed work, weight, RPE,
- * tempo, rest, coach notes). Saving then reconciles the trainee assignments.
+ * its exercises with the full prescription. Content auto-saves to the server
+ * (debounced PATCH) once it validates; the trainee assignment stays an explicit
+ * action because it creates copies and notifies trainees.
  */
 export default function TrainingBuilderScreen() {
   useRequireRole(["COACH", "ORG_ADMIN"]);
 
   const theme = useTheme();
   const orgId = useOrgId();
-  const { id, new: isNewParam, tab } = useLocalSearchParams<{
+  const { id, tab } = useLocalSearchParams<{
     id: string;
     new?: string;
     tab?: string | string[];
   }>();
   const templateId = typeof id === "string" ? id : undefined;
-  const isNewPlan = isNewParam === "1";
   const { show } = useSnackbar();
   const queryClient = useQueryClient();
 
@@ -90,6 +87,7 @@ export default function TrainingBuilderScreen() {
   // plan's calendar shape (that toggle lives in the web Training Days tab).
   const [scheduleMode, setScheduleMode] = useState<ScheduleMode>("WEEKLY");
   const [metaOpen, setMetaOpen] = useState(false);
+  const [metaSheetError, setMetaSheetError] = useState<string | null>(null);
   const [pickerDay, setPickerDay] = useState<string | null>(null);
   // One catalogue request for every exercise in the draft, so each row shows the
   // dataset illustration the web builder shows.
@@ -99,11 +97,11 @@ export default function TrainingBuilderScreen() {
   const [assignOpen, setAssignOpen] = useState(false);
   const [assignees, setAssignees] = useState<string[]>([]);
   const [serverAssignees, setServerAssignees] = useState<string[]>([]);
-  const [leaveOpen, setLeaveOpen] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [dirty, setDirty] = useState(false);
+  const [assignBusy, setAssignBusy] = useState(false);
+  const assignBusyRef = useRef(false);
+  const [assignError, setAssignError] = useState<string | null>(null);
   // The id whose server document is currently in `days`/`meta`/`scheduleMode`/
-  // `assignees`. A state (not a ref) because the draft autosave has to *render*
+  // `assignees`. A state (not a ref) because the auto-save hook has to render
   // with the bit: a write may only start once this equals the route id.
   const [hydratedId, setHydratedId] = useState<string | null>(null);
 
@@ -147,94 +145,57 @@ export default function TrainingBuilderScreen() {
       );
       setAssignees(ids);
       setServerAssignees(ids);
-      setDirty(false);
       setHydratedId(template.id);
     });
   }, [query.data, hydratedId]);
 
-  useEffect(() => {
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (!dirty) return false;
-      setLeaveOpen(true);
-      return true;
-    });
-    return () => subscription.remove();
-  }, [dirty]);
+  // The exact PATCH body doubles as the dirty fingerprint: identical payloads
+  // mean the server already holds what the coach sees.
+  const payloadSignature = useMemo(
+    () => JSON.stringify(buildTemplatePayload(meta, days, scheduleMode)),
+    [meta, days, scheduleMode],
+  );
+  const metaValid = useMemo(() => validateTemplateMeta(meta).valid, [meta]);
+  const daysValid = useMemo(
+    () => validateWorkoutDays(days, { requireContent: false, scheduleMode }).valid,
+    [days, scheduleMode],
+  );
 
-  // Card #44 — mirror every confirmed edit into AsyncStorage and offer back a
-  // draft the previous session never saved. The master switch is "explicitly
-  // editable" (`readOnlySignal === false`), so nothing is read or written until
-  // the server has said the coach may edit, and `hydratedId` separately gates
-  // every write until the editor actually holds this template's document.
-  const autosave = usePlanDraftAutosave({
-    templateId: templateId ?? "",
-    days,
-    meta,
-    scheduleMode,
-    assignees,
-    dirty,
-    hydrated: hydratedId !== null && hydratedId === templateId,
-    enabled: readOnlySignal === false,
+  const saveContent = useCallback(async () => {
+    if (!orgId || !templateId) return;
+    try {
+      await api.updatePlanTemplate(
+        orgId as string,
+        templateId as string,
+        buildTemplatePayload(meta, days, scheduleMode),
+      );
+    } catch (error: unknown) {
+      const reason =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : "ذخیره خودکار انجام نشد؛ دوباره تلاش کنید.";
+      throw new Error(reason);
+    }
+    void queryClient.invalidateQueries({ queryKey: ["plan-templates", orgId] });
+    void queryClient.invalidateQueries({ queryKey: qk.planTemplate(orgId, templateId) });
+  }, [orgId, templateId, meta, days, scheduleMode, queryClient]);
+
+  // No Save button and no local draft: edits persist to the server on their
+  // own once they validate.
+  const autoSave = usePlanAutoSave({
+    enabled: readOnlySignal === false && hydratedId !== null && hydratedId === templateId,
+    valid: metaValid && daysValid,
+    signature: payloadSignature,
+    save: saveContent,
   });
-  const { snapshot: draftSnapshot, dismiss: dismissDraft } = autosave;
-  const [restoreOpen, setRestoreOpen] = useState(false);
-  // One offer per stored draft per screen: dismissing it is session-only, and a
-  // later edit must not pop the dialog again.
-  const offeredDraftRef = useRef<string | null>(null);
-
-  // Server hydrate → snapshot check → offer only when the draft differs.
-  useEffect(() => {
-    if (!draftSnapshot || readOnly || hydratedId !== draftSnapshot.templateId) return;
-    const offer = `${draftSnapshot.templateId}@${draftSnapshot.savedAt}`;
-    if (offeredDraftRef.current === offer) return;
-    offeredDraftRef.current = offer;
-    if (planDraftSignature(draftSnapshot) === planDraftSignature({ days, meta, scheduleMode, assignees })) {
-      // Nothing to recover: the stored draft already matches the server.
-      dismissDraft();
-      return;
-    }
-    startTransition(() => setRestoreOpen(true));
-  }, [draftSnapshot, dismissDraft, readOnly, hydratedId, days, meta, scheduleMode, assignees]);
-
-  /** Apply the stored draft: pause the mirror, replace the editor state, mark it dirty and resume. The storage entry stays (the next write refreshes it). */
-  const applyDraft = () => {
-    const draft = autosave.snapshot;
-    if (!draft) {
-      setRestoreOpen(false);
-      return;
-    }
-    autosave.pause();
-    setRestoreOpen(false);
-    setDays(draft.days);
-    setMeta(draft.meta);
-    setScheduleMode(draft.scheduleMode);
-    setAssignees(draft.assignees);
-    setDirty(true);
-    setSaveError(null);
-    autosave.resume();
-  };
-
-  /** Quiet action next to the dialog copy: throw the stored draft away, keep the editor. */
-  const discardDraft = () => {
-    autosave.clear();
-    setRestoreOpen(false);
-  };
-
-  const dismissDraftOffer = () => {
-    autosave.dismiss();
-    setRestoreOpen(false);
-  };
-
-  const touch = () => setDirty(true);
+  const { retry: retryAutoSave, flush: flushAutoSave } = autoSave;
 
   const patchDay = (dayKey: string, patch: Partial<PlanDayDraft>) => {
     setDays((current) => current.map((day) => (day.key === dayKey ? { ...day, ...patch } : day)));
-    touch();
   };
 
   const addDay = () => {
     setDays((current) => [...current, createDay(current, scheduleMode)]);
-    touch();
   };
 
   const addExercise = (dayKey: string, item: ExerciseLibraryItem) => {
@@ -243,7 +204,6 @@ export default function TrainingBuilderScreen() {
         day.key === dayKey ? { ...day, exercises: [...day.exercises, createExerciseDraft(item)] } : day,
       ),
     );
-    touch();
   };
 
   const patchExercise = (dayKey: string, exerciseKey: string, patch: Partial<PlanDayDraft["exercises"][number]>) => {
@@ -259,7 +219,6 @@ export default function TrainingBuilderScreen() {
           : day,
       ),
     );
-    touch();
   };
 
   /** Detach a set of rows from any group, or put them all in `group`. */
@@ -277,7 +236,6 @@ export default function TrainingBuilderScreen() {
           : day,
       ),
     );
-    touch();
   };
 
   /** A superset needs two legs — one row is never a group (shared rule). */
@@ -305,7 +263,6 @@ export default function TrainingBuilderScreen() {
           : day,
       ),
     );
-    touch();
   };
 
   /**
@@ -325,58 +282,47 @@ export default function TrainingBuilderScreen() {
     groupSuperset(dayKey, [previous.key, exerciseKey]);
   };
 
-  const save = useMutation({
-    mutationFn: async () => {
-      const metaCheck = validateTemplateMeta(meta);
-      if (!metaCheck.valid) throw new Error(metaCheck.name ?? "اطلاعات برنامه معتبر نیست.");
-      const dayCheck = validateWorkoutDays(days, { scheduleMode });
-      if (!dayCheck.valid) throw new Error("برای ذخیره، پارامترهای نامعتبر روزهای تمرینی را اصلاح کنید.");
-
-      const saved = await api.updatePlanTemplate(orgId as string, templateId as string, {
-        ...buildTemplatePayload(meta, days, scheduleMode),
-      });
-
-      // Assignment runs only after the content is saved, and only when the plan
-      // actually has a day with an exercise — otherwise the server would refuse.
-      // A rejected assignment must not masquerade as a failed save: the content
-      // PATCH already committed, so the coach is told exactly that (web parity)
-      // and stays on the editor with the draft dirty for a retry (#65).
-      const canAssign = days.some((day) => day.exercises.length > 0);
-      if (canAssign) {
-        try {
-          await api.setPlanTemplateAssignments(orgId as string, templateId as string, {
-            client_profile_ids: assignees,
-            sync_content: true,
-          });
-        } catch (error) {
-          setDirty(true);
-          throw new Error(assignmentSaveErrorMessage(error));
+  /**
+   * The one explicit write left on the screen: reconciling who receives the
+   * plan. Content is flushed first so the copies sync the payload on screen.
+   */
+  const applyAssignment = async () => {
+    if (assignBusyRef.current) return;
+    setAssignError(null);
+    assignBusyRef.current = true;
+    setAssignBusy(true);
+    try {
+      if (!readOnly) {
+        const flushed = await flushAutoSave();
+        if (!flushed) {
+          setAssignError(
+            "پیش از تخصیص شاگردان، خطاهای برنامه را برطرف کنید تا محتوای ذخیره‌شده به‌روز باشد.",
+          );
+          return;
         }
-        setServerAssignees(assignees);
       }
-      return saved;
-    },
-    onSuccess: () => {
-      // The server now holds this document, so the recovery entry has served
-      // its purpose: drop it before the screen navigates away. A partial save
-      // never reaches this branch (the assignment error throws first), which is
-      // exactly what keeps the draft alive for the retry.
-      autosave.clear();
-      setDirty(false);
-      void queryClient.invalidateQueries({ queryKey: ["plan-templates", orgId] });
+      const before = assignmentDiff(serverAssignees, assignees);
+      await api.setPlanTemplateAssignments(orgId as string, templateId as string, {
+        client_profile_ids: assignees,
+        sync_content: true,
+      });
+      setServerAssignees(assignees);
+      setAssignOpen(false);
       void queryClient.invalidateQueries({ queryKey: qk.planTemplate(orgId, templateId ?? "") });
-      // A completed save-and-assign ends back on the Training menu (#65); a
-      // plain content save stays on the editor with a snackbar. Failures never
-      // navigate (onError below leaves the error context in place).
-      const didAssign = days.some((day) => day.exercises.length > 0) && assignees.length > 0;
-      if (isNewPlan || didAssign) {
-        router.replace(`/training?saved=${encodeURIComponent(meta.name.trim())}` as never);
-        return;
-      }
-      show("برنامه تمرینی ذخیره شد.", "success");
-    },
-    onError: (error) => setSaveError(error instanceof Error ? error.message : "ذخیره انجام نشد."),
-  });
+      void queryClient.invalidateQueries({ queryKey: ["plan-templates", orgId] });
+      show(
+        before.added.length || before.removed.length
+          ? "تخصیص شاگردان اعمال شد."
+          : "تخصیص شاگردان تغییری نداشت.",
+        "success",
+      );
+    } catch (error: unknown) {
+      setAssignError(assignmentApplyErrorMessage(error));
+    } finally {
+      assignBusyRef.current = false;
+      setAssignBusy(false);
+    }
+  };
 
   if (query.isLoading) {
     return (
@@ -397,6 +343,8 @@ export default function TrainingBuilderScreen() {
 
   const exerciseCount = days.reduce((total, day) => total + day.exercises.length, 0);
   const diff = assignmentDiff(serverAssignees, assignees);
+  const saving = autoSave.state === "saving" || autoSave.state === "pending";
+  const saveFailed = autoSave.state === "error";
 
   return (
     <AppScreen
@@ -404,31 +352,17 @@ export default function TrainingBuilderScreen() {
       refreshing={query.isRefetching}
       onRefresh={() => void query.refetch()}
       contentContainerStyle={{ gap: theme.spacing.md }}
-      footer={
-        readOnly ? null : (
-          <Button
-            label={assignees.length > 0 && exerciseCount > 0 ? "ذخیره و تخصیص" : "ذخیره برنامه"}
-            size="lg"
-            icon={Save}
-            fullWidth
-            loading={save.isPending}
-            onPress={() => {
-              // The Button is disabled while loading, but a tap that lands in
-              // the same frame can still reach this handler (#65).
-              if (save.isPending) return;
-              setSaveError(null);
-              save.mutate();
-            }}
-          />
-        )
-      }
     >
       <Button
         label="بازگشت"
         variant="ghost"
         size="sm"
         icon={ArrowRight}
-        onPress={() => (dirty ? setLeaveOpen(true) : router.back())}
+        onPress={() => {
+          // The pending edit keeps its PATCH in flight while the screen pops.
+          void flushAutoSave();
+          router.back();
+        }}
         style={{ alignSelf: "flex-start" }}
       />
 
@@ -442,9 +376,19 @@ export default function TrainingBuilderScreen() {
         </AppText>
         <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
           {exerciseCount > 0 ? <Badge label="آماده تخصیص" tone="success" /> : <Badge label="ناقص" tone="warning" />}
-          {dirty ? <Badge label="ذخیره نشده" tone="warning" /> : null}
+          {!readOnly && saving ? <Badge label="در حال ذخیره…" tone="warning" /> : null}
+          {!readOnly && autoSave.state === "saved" ? <Badge label="ذخیره شد" tone="success" /> : null}
+          {!readOnly && autoSave.state === "blocked" ? (
+            <Badge label="نیازمند اصلاح" tone="warning" />
+          ) : null}
+          {!readOnly && saveFailed ? <Badge label="ذخیره نشد" tone="error" /> : null}
           {readOnly ? <Badge label="فقط مشاهده" tone="neutral" /> : null}
         </View>
+        {!readOnly && autoSave.state === "blocked" ? (
+          <AppText variant="caption" tone="secondary">
+            برای ذخیره خودکار، خطاهای برنامه را برطرف کنید.
+          </AppText>
+        ) : null}
       </View>
 
       <Card style={{ gap: 10 }}>
@@ -466,7 +410,10 @@ export default function TrainingBuilderScreen() {
               variant="secondary"
               size="sm"
               icon={Users}
-              onPress={() => setAssignOpen(true)}
+              onPress={() => {
+                setAssignError(null);
+                setAssignOpen(true);
+              }}
             />
           </View>
         )}
@@ -474,10 +421,7 @@ export default function TrainingBuilderScreen() {
 
       <ScheduleModePicker
         value={scheduleMode}
-        onChange={(mode) => {
-          setScheduleMode(mode);
-          touch();
-        }}
+        onChange={setScheduleMode}
         disabled={readOnly}
       />
 
@@ -501,11 +445,9 @@ export default function TrainingBuilderScreen() {
               onPatch={(patch) => patchDay(day.key, patch)}
               onRemove={() => {
                 setDays((current) => current.filter((entry) => entry.key !== day.key));
-                touch();
               }}
               onDuplicate={() => {
                 setDays((current) => [...current, duplicateDay(day)]);
-                touch();
               }}
               onMove={(direction) => {
                 setDays((current) => {
@@ -518,7 +460,6 @@ export default function TrainingBuilderScreen() {
                   next[target] = moved;
                   return next;
                 });
-                touch();
               }}
               exerciseImages={catalogue.data?.images ?? {}}
               exerciseNames={catalogue.data?.names ?? {}}
@@ -532,7 +473,6 @@ export default function TrainingBuilderScreen() {
                       : entry,
                   ),
                 );
-                touch();
               }}
               onDuplicateExercise={(exerciseKey) => {
                 setDays((current) =>
@@ -547,7 +487,6 @@ export default function TrainingBuilderScreen() {
                       : entry,
                   ),
                 );
-                touch();
               }}
               onLinkWithPrevious={(exerciseKey) => linkWithPrevious(day.key, exerciseKey)}
               onUngroup={(exerciseKey) => ungroupExercise(day.key, exerciseKey)}
@@ -561,11 +500,12 @@ export default function TrainingBuilderScreen() {
         )}
       </View>
 
-      {saveError ? (
-        <Card style={{ backgroundColor: theme.colors.errorSubtle, borderColor: theme.colors.errorBorder }}>
+      {autoSave.error ? (
+        <Card style={{ backgroundColor: theme.colors.errorSubtle, borderColor: theme.colors.errorBorder, gap: 8 }}>
           <AppText variant="caption" style={{ color: theme.colors.error }}>
-            {saveError}
+            {autoSave.error}
           </AppText>
+          <Button label="تلاش مجدد" variant="secondary" size="sm" onPress={retryAutoSave} />
         </Card>
       ) : null}
 
@@ -579,7 +519,10 @@ export default function TrainingBuilderScreen() {
 
       <Sheet
         visible={metaOpen}
-        onClose={() => setMetaOpen(false)}
+        onClose={() => {
+          setMetaOpen(false);
+          setMetaSheetError(null);
+        }}
         title="اطلاعات برنامه"
         footer={
           <Button
@@ -588,16 +531,21 @@ export default function TrainingBuilderScreen() {
             onPress={() => {
               const check = validateTemplateMeta(meta);
               if (!check.valid) {
-                setSaveError(check.name ?? check.goal ?? "اطلاعات برنامه معتبر نیست.");
+                setMetaSheetError(check.name ?? check.goal ?? check.description ?? "اطلاعات برنامه معتبر نیست.");
                 return;
               }
+              setMetaSheetError(null);
               setMetaOpen(false);
-              touch();
             }}
           />
         }
       >
         <View testID="plan-meta-sheet" style={{ gap: theme.spacing.sm }}>
+          {metaSheetError ? (
+            <AppText variant="caption" style={{ color: theme.colors.error }}>
+              {metaSheetError}
+            </AppText>
+          ) : null}
           <Input label="عنوان برنامه" required value={meta.name} onChangeText={(name) => setMeta({ ...meta, name })} />
           <Input
             label="توضیح"
@@ -641,31 +589,34 @@ export default function TrainingBuilderScreen() {
 
       <Sheet
         visible={assignOpen}
-        onClose={() => setAssignOpen(false)}
+        onClose={() => {
+          if (!assignBusy) {
+            setAssignOpen(false);
+            setAssignError(null);
+          }
+        }}
         title="تخصیص برنامه"
         description={
           exerciseCount > 0
-            ? "با ذخیره، برای هر ورزشکار یک نسخه جداگانه ساخته می‌شود که تاریخچه و وضعیت خودش را دارد."
+            ? "برای هر ورزشکار یک نسخه جداگانه ساخته می‌شود که تاریخچه و وضعیت خودش را دارد."
             : "برای تخصیص، ابتدا یک روز با حداقل یک حرکت اضافه کنید."
         }
         footer={
           <Button
-            label="ثبت تخصیص"
+            label={assignBusy ? "در حال اعمال تخصیص…" : "اعمال تخصیص شاگردان"}
             fullWidth
-            disabled={exerciseCount === 0}
-            onPress={() => {
-              touch();
-              setAssignOpen(false);
-              show(
-                diff.added.length || diff.removed.length
-                  ? "تخصیص با ذخیره برنامه اعمال می‌شود."
-                  : "تخصیص تغییری ندارد.",
-              );
-            }}
+            loading={assignBusy}
+            disabled={exerciseCount === 0 || assignBusy || (diff.added.length === 0 && diff.removed.length === 0)}
+            onPress={() => void applyAssignment()}
           />
         }
       >
         <View style={{ gap: 6 }}>
+          {assignError ? (
+            <AppText variant="caption" style={{ color: theme.colors.error }}>
+              {assignError}
+            </AppText>
+          ) : null}
           {(clients.data ?? []).filter((client) => client.status !== "ARCHIVED").length === 0 ? (
             <AppText variant="caption" tone="muted">
               ورزشکاری در این فضا نیست.
@@ -701,45 +652,6 @@ export default function TrainingBuilderScreen() {
           )}
         </View>
       </Sheet>
-
-      <Dialog
-        visible={restoreOpen && draftSnapshot !== null && !readOnly}
-        title="پیش‌نویس ذخیره‌نشده"
-        message={
-          draftSnapshot
-            ? `آخرین ویرایش ذخیره‌نشدهٔ این برنامه در ${formatJalaliDate(draftSnapshot.savedAt, {
-                showTime: true,
-              })} ثبت شده است. با بازیابی، روزها، اطلاعات برنامه و تخصیص‌ها به همان نسخه برمی‌گردند.`
-            : undefined
-        }
-        confirmLabel="بازیابی پیش‌نویس"
-        cancelLabel="نادیده گرفتن"
-        onCancel={dismissDraftOffer}
-        onConfirm={applyDraft}
-      >
-        <Button
-          label="حذف پیش‌نویس"
-          variant="ghost"
-          size="sm"
-          onPress={discardDraft}
-          style={{ alignSelf: "flex-start" }}
-        />
-      </Dialog>
-
-      <Dialog
-        visible={leaveOpen}
-        title="تغییرات ذخیره نشده"
-        message="اگر خارج شوید، تغییرات ذخیره‌نشده از بین می‌رود."
-        confirmLabel="خروج بدون ذخیره"
-        cancelLabel="بمان"
-        destructive
-        onCancel={() => setLeaveOpen(false)}
-        onConfirm={() => {
-          setLeaveOpen(false);
-          setDirty(false);
-          router.back();
-        }}
-      />
     </AppScreen>
   );
 }

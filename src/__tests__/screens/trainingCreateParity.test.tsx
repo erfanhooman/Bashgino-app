@@ -265,8 +265,7 @@ describe("card #59 · training create parity", () => {
 
     // Picking مینا adds her; سارا was already assigned by the server.
     await fireEvent.press(screen.getByText("مینا رضایی"));
-    await fireEvent.press(screen.getByRole("button", { name: "ثبت تخصیص" }));
-    await fireEvent.press(await screen.findByRole("button", { name: "ذخیره و تخصیص" }));
+    await fireEvent.press(screen.getByRole("button", { name: "اعمال تخصیص شاگردان" }));
 
     await waitFor(() =>
       expect(api.setPlanTemplateAssignments).toHaveBeenCalledWith("org-1", "tpl-1", {

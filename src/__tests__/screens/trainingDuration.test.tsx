@@ -267,7 +267,8 @@ afterEach(() => {
 });
 
 function savedBuilderPayload(): { days: SavedDay[] } {
-  const [, , payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
+  const calls = jest.mocked(api.updatePlanTemplate).mock.calls;
+  const [, , payload] = calls[calls.length - 1] as [
     string,
     string,
     { days: SavedDay[] },
@@ -288,9 +289,10 @@ describe("card #64 · timed exercises (mobile editors)", () => {
     expect(screen.getByPlaceholderText(DURATION_INPUT).props.value).toBe("");
     expect(screen.getByText(/۱۰-۱۲ تکرار/)).toBeTruthy();
 
-    // Saving without touching it stays in reps mode on the wire.
-    await fireEvent.press(screen.getByRole("button", { name: "ذخیره برنامه" }));
-    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1));
+    // Edit an unrelated field so the debounced auto-save fires (there is no
+    // Save button any more); the untouched row still goes out as reps.
+    await fireEvent.changeText(screen.getByDisplayValue("90"), "100");
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalled(), { timeout: 2500 });
 
     expect(savedBuilderPayload().days[0]?.exercises[0]?.target_duration_seconds).toBeNull();
     expect(savedBuilderPayload().days[0]?.exercises[0]?.target_reps).toBe("10-12");
@@ -309,8 +311,7 @@ describe("card #64 · timed exercises (mobile editors)", () => {
     expect(screen.getByText(/۴۵ ثانیه/)).toBeTruthy();
     expect(screen.queryByText(/۱۰-۱۲ تکرار/)).toBeNull();
 
-    await fireEvent.press(screen.getByRole("button", { name: "ذخیره برنامه" }));
-    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalled(), { timeout: 2500 });
 
     const payload = savedBuilderPayload();
     expect(payload.days[0]?.exercises[0]?.target_duration_seconds).toBe(45);
@@ -347,8 +348,7 @@ describe("card #64 · timed exercises (mobile editors)", () => {
     expect(screen.getByText(/۱۰-۱۲ تکرار/)).toBeTruthy();
     expect(screen.queryByText(/۴۵ ثانیه/)).toBeNull();
 
-    await fireEvent.press(screen.getByRole("button", { name: "ذخیره برنامه" }));
-    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalled(), { timeout: 2500 });
 
     const exercise = savedBuilderPayload().days[0]?.exercises[0];
     expect(exercise?.target_duration_seconds).toBeNull();

@@ -420,21 +420,31 @@ describe("card #60 · read-only gate (M3)", () => {
 
   it("M3 — a read-only plan still lets the coach toggle assignees", async () => {
     stubBuilder(assignablePlan({ can_manage: false }), [client("c1", "سارا محمدی", "ACTIVE")]);
+    jest.mocked(api.setPlanTemplateAssignments).mockResolvedValue(undefined as never);
     mockParams.current = { id: "tpl-1", tab: "students" };
 
     const screen = await renderScreen(<TrainingBuilderScreen />);
     await screen.findByText("تخصیص برنامه");
 
+    // Untick the assigned trainee and apply: a read-only plan has no content
+    // to flush, but the assignment itself is still allowed.
     await fireEvent.press(screen.getByText("سارا محمدی"));
-    await fireEvent.press(screen.getByRole("button", { name: "ثبت تخصیص" }));
+    await fireEvent.press(screen.getByRole("button", { name: "اعمال تخصیص شاگردان" }));
 
-    expect(await screen.findByText("تخصیص با ذخیره برنامه اعمال می‌شود.")).toBeTruthy();
+    await waitFor(() =>
+      expect(api.setPlanTemplateAssignments).toHaveBeenCalledWith("org-1", "tpl-1", {
+        client_profile_ids: [],
+        sync_content: true,
+      }),
+    );
+    expect(api.updatePlanTemplate).not.toHaveBeenCalled();
   });
 });
 
 describe("card #60 · navigation guards (M4)", () => {
   it("M4 — a pull-to-refresh re-lands without replaying the shortcut or losing edits", async () => {
     const builder = stubBuilder(plan());
+    jest.mocked(api.updatePlanTemplate).mockResolvedValue(plan());
     mockParams.current = { id: "tpl-1", tab: "info" };
 
     const screen = await renderScreen(<TrainingBuilderScreen />);
@@ -442,15 +452,16 @@ describe("card #60 · navigation guards (M4)", () => {
     await fireEvent.press(first(screen.getAllByLabelText("بستن")));
     expect(screen.queryByText("اطلاعات برنامه")).toBeNull();
 
-    // An edit, then a refetch that returns the same template.
+    // An edit auto-saves, then a refetch that returns the same template.
     await fireEvent.press(first(screen.getAllByRole("button", { name: "افزودن روز" })));
-    expect(screen.getByText("ذخیره نشده")).toBeTruthy();
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    expect(await screen.findByText("ذخیره شد")).toBeTruthy();
 
     refetch(builder);
     expect(builder.refetch).toHaveBeenCalledTimes(1);
 
     // The refetch delivers a fresh object for the same plan id, which must not
-    // re-hydrate the draft or replay the shortcut.
+    // re-hydrate the editor over the live edit or replay the shortcut.
     jest.mocked(usePlanTemplate).mockReturnValue(
       queryStub(plan()) as unknown as ReturnType<typeof usePlanTemplate>,
     );
@@ -458,7 +469,7 @@ describe("card #60 · navigation guards (M4)", () => {
 
     expect(await screen.findByText("برنامه قدرتی")).toBeTruthy();
     expect(screen.queryByText("اطلاعات برنامه")).toBeNull();
-    expect(screen.getByText("ذخیره نشده")).toBeTruthy();
+    expect(screen.getAllByText("۱ روز").length).toBeGreaterThan(0);
   });
 
   it("M4 — clean back leaves without a prompt", async () => {
@@ -473,8 +484,9 @@ describe("card #60 · navigation guards (M4)", () => {
     expect(screen.queryByText("تغییرات ذخیره نشده")).toBeNull();
   });
 
-  it("M4 — dirty back confirms before leaving", async () => {
+  it("M4 — dirty back leaves immediately and flushes the pending auto-save", async () => {
     stubBuilder(plan());
+    jest.mocked(api.updatePlanTemplate).mockResolvedValue(plan());
     mockParams.current = { id: "tpl-1", tab: "days" };
 
     const screen = await renderScreen(<TrainingBuilderScreen />);
@@ -482,16 +494,10 @@ describe("card #60 · navigation guards (M4)", () => {
     await fireEvent.press(first(screen.getAllByRole("button", { name: "افزودن روز" })));
 
     await fireEvent.press(screen.getByRole("button", { name: "بازگشت" }));
-    expect(screen.getByText("تغییرات ذخیره نشده")).toBeTruthy();
-    expect(router.back).not.toHaveBeenCalled();
-
-    await fireEvent.press(screen.getByRole("button", { name: "بمان" }));
-    expect(screen.queryByText("تغییرات ذخیره نشده")).toBeNull();
-    expect(router.back).not.toHaveBeenCalled();
-
-    await fireEvent.press(screen.getByRole("button", { name: "بازگشت" }));
-    await fireEvent.press(screen.getByRole("button", { name: "خروج بدون ذخیره" }));
     expect(router.back).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("تغییرات ذخیره نشده")).toBeNull();
+    // The pending edit is flushed to the server instead of holding the coach.
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1), { timeout: 2000 });
   });
 });
 
@@ -567,25 +573,29 @@ describe("card #60 · no save/assign delta (#65 boundary)", () => {
     const screen = await renderScreen(<TrainingBuilderScreen />);
     await screen.findByText("تخصیص برنامه");
     await fireEvent.press(screen.getByText("سارا محمدی"));
-    await fireEvent.press(screen.getByRole("button", { name: "ثبت تخصیص" }));
 
+    // Opening the shortcut and toggling a row only changes the pending
+    // selection — nothing is written until the explicit apply.
     expect(api.updatePlanTemplate).not.toHaveBeenCalled();
     expect(api.setPlanTemplateAssignments).not.toHaveBeenCalled();
   });
 
-  it("keeps the save-and-assign footer, payload and post-save navigation", async () => {
+  it("auto-saves the full payload after an edit and never navigates", async () => {
     jest.mocked(api.updatePlanTemplate).mockResolvedValue(assignablePlan());
-    jest.mocked(api.setPlanTemplateAssignments).mockResolvedValue(undefined as never);
     stubBuilder(assignablePlan(), [client("c1", "سارا محمدی", "ACTIVE")]);
     mockParams.current = { id: "tpl-1" };
 
     const screen = await renderScreen(<TrainingBuilderScreen />);
     await screen.findByText("برنامه قدرتی");
 
-    // Footer label: assignees + content = save-and-assign.
-    await fireEvent.press(await screen.findByRole("button", { name: "ذخیره و تخصیص" }));
+    // The footer save button is gone: edits persist on their own.
+    expect(screen.queryByRole("button", { name: "ذخیره و تخصیص" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "ذخیره برنامه" })).toBeNull();
 
-    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1));
+    // Switching the schedule mode is an edit; the debounced PATCH carries the
+    // whole document and no assignment write is fired.
+    await fireEvent.press(screen.getByRole("button", { name: "برنامه آزاد" }));
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1), { timeout: 2500 });
     const [, templateId, payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
       string,
       string,
@@ -596,20 +606,13 @@ describe("card #60 · no save/assign delta (#65 boundary)", () => {
       name: "برنامه قدرتی",
       goal: "STRENGTH",
       description: "",
-      schedule_mode: "WEEKLY",
+      schedule_mode: "FLEXIBLE",
     });
-    expect(api.setPlanTemplateAssignments).toHaveBeenCalledWith("org-1", "tpl-1", {
-      client_profile_ids: ["c1"],
-      sync_content: true,
-    });
-    await waitFor(() =>
-      expect(router.replace).toHaveBeenCalledWith(
-        `/training?saved=${encodeURIComponent("برنامه قدرتی")}`,
-      ),
-    );
+    expect(api.setPlanTemplateAssignments).not.toHaveBeenCalled();
+    expect(router.replace).not.toHaveBeenCalled();
   });
 
-  it("keeps the plan's schedule mode when saving", async () => {
+  it("keeps the plan's schedule mode when auto-saving", async () => {
     // EXACT plans are shaped on the web; the phone must carry the mode through
     // untouched instead of resetting it to the WEEKLY default.
     const exact = assignablePlan({
@@ -636,15 +639,16 @@ describe("card #60 · no save/assign delta (#65 boundary)", () => {
       ],
     });
     jest.mocked(api.updatePlanTemplate).mockResolvedValue(exact);
-    jest.mocked(api.setPlanTemplateAssignments).mockResolvedValue(undefined as never);
     stubBuilder(exact, [client("c1", "سارا محمدی", "ACTIVE")]);
     mockParams.current = { id: "tpl-1" };
 
     const screen = await renderScreen(<TrainingBuilderScreen />);
     await screen.findByText("برنامه قدرتی");
-    await fireEvent.press(await screen.findByRole("button", { name: "ذخیره و تخصیص" }));
+    await fireEvent.press(screen.getByRole("button", { name: "ویرایش اطلاعات" }));
+    await fireEvent.changeText(await screen.findByDisplayValue("برنامه قدرتی"), "برنامه قدرتی ۲");
+    await fireEvent.press(screen.getByRole("button", { name: "ذخیره اطلاعات" }));
 
-    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1), { timeout: 2500 });
     const [, , payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
       string,
       string,
@@ -653,7 +657,7 @@ describe("card #60 · no save/assign delta (#65 boundary)", () => {
     expect(payload.schedule_mode).toBe("EXACT");
   });
 
-  it("keeps the footer hidden on a read-only plan", async () => {
+  it("keeps every save affordance hidden on a read-only plan", async () => {
     stubBuilder(plan({ can_manage: false }));
     mockParams.current = { id: "tpl-1", tab: "days" };
 
@@ -662,5 +666,6 @@ describe("card #60 · no save/assign delta (#65 boundary)", () => {
 
     expect(screen.queryByRole("button", { name: "ذخیره برنامه" })).toBeNull();
     expect(screen.queryByRole("button", { name: "ذخیره و تخصیص" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "ویرایش اطلاعات" })).toBeNull();
   });
 });
