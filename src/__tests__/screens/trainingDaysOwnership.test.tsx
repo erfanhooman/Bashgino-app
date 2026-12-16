@@ -296,7 +296,7 @@ describe("card #61 · schedule ownership (mobile)", () => {
     // duplicate → a copy of day A, still carrying its weekday until re-picked.
     await fireEvent.press(screen.getByRole("button", { name: "روز الف — باز کردن" }));
     await fireEvent.press(screen.getByRole("button", { name: "تکرار روز" }));
-    expect(screen.getByText("روز الف (کپی)")).toBeTruthy();
+    expect(screen.getByDisplayValue("روز الف (کپی)")).toBeTruthy();
     await fireEvent.press(screen.getByRole("button", { name: "روز الف — بستن" }));
 
     // weekday picker → the copy moves to چهارشنبه (4), clearing the clash the

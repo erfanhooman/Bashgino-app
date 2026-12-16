@@ -156,3 +156,58 @@ describe("card #63 · exercise artwork fallback (mobile)", () => {
     expect(screen.getByRole("button", { name: "حذف حرکت" })).toBeTruthy();
   });
 });
+
+
+describe("card #156 · rename from the day-card header (mobile)", () => {
+  function renderCard(onPatch: jest.Mock, readOnly = false) {
+    return render(
+      <ThemeProvider>
+        <PlanDayCard
+          day={draftDay()}
+          index={0}
+          readOnly={readOnly}
+          canMoveUp={false}
+          canMoveDown={false}
+          onPatch={onPatch}
+          onRemove={noop}
+          onDuplicate={noop}
+          onMove={noop}
+          onAddExercise={noop}
+          onPatchExercise={noop}
+          onRemoveExercise={noop}
+          onDuplicateExercise={noop}
+        />
+      </ThemeProvider>,
+    );
+  }
+
+  it("edits the day name from the header and renders no «نام روز» body field", async () => {
+    const onPatch = jest.fn();
+    await renderCard(onPatch);
+
+    const input = screen.getByLabelText("نام روز تمرینی ۱");
+    expect(input.props.value).toBe("روز سینه");
+    expect(screen.queryByText("نام روز")).toBeNull();
+    expect(screen.getAllByDisplayValue("روز سینه")).toHaveLength(1);
+
+    await fireEvent.changeText(input, "روز پا");
+    expect(onPatch).toHaveBeenCalledWith({ name: "روز پا" });
+    expect(onPatch).not.toHaveBeenCalledWith({ collapsed: true });
+  });
+
+  it("collapses only from the chevron button", async () => {
+    const onPatch = jest.fn();
+    await renderCard(onPatch);
+
+    await fireEvent.press(screen.getByRole("button", { name: "روز سینه — بستن" }));
+    expect(onPatch).toHaveBeenCalledWith({ collapsed: true });
+  });
+
+  it("read-only keeps the name non-editable and hides the collapse control", async () => {
+    const onPatch = jest.fn();
+    await renderCard(onPatch, true);
+
+    expect(screen.getByLabelText("نام روز تمرینی ۱").props.editable).toBe(false);
+    expect(screen.queryByRole("button", { name: "روز سینه — باز کردن" })).toBeNull();
+  });
+});

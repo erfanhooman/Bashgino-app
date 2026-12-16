@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Image } from "expo-image";
 import { ChevronDown, ChevronUp, Copy, Dumbbell, Info, Link2, Plus, Search, Trash2, Unlink, X } from "lucide-react-native";
 import { useMemo, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, ScrollView, TextInput, View } from "react-native";
 
 import {
   WEEK_DAY_LABELS,
@@ -101,19 +101,31 @@ export function PlanDayCard({
 
   return (
     <Card style={{ gap: theme.spacing.sm }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: !day.collapsed }}
-        accessibilityLabel={`${day.name.trim() || `روز ${toPersianDigits(index + 1)}`} — ${
-          day.collapsed ? "باز کردن" : "بستن"
-        }`}
-        onPress={readOnly ? undefined : () => onPatch({ collapsed: !day.collapsed })}
-        style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
-      >
+      {/* Collapse lives on the chevron only (card #156): the header title is the
+          name field, so typing/tapping it must never toggle the card. */}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <View style={{ flex: 1, gap: 2 }}>
-          <AppText variant="body" weight="semibold" numberOfLines={1}>
-            {day.name.trim() || `روز ${toPersianDigits(index + 1)}`}
-          </AppText>
+          <TextInput
+            value={day.name}
+            onChangeText={(name) => onPatch({ name })}
+            editable={!readOnly}
+            maxLength={128}
+            placeholder={`روز ${toPersianDigits(index + 1)}`}
+            placeholderTextColor={theme.colors.textMuted}
+            accessibilityLabel={`نام روز تمرینی ${toPersianDigits(index + 1)}`}
+            style={{
+              fontFamily: theme.fontFamily.bold,
+              fontSize: 14,
+              lineHeight: 20,
+              color: theme.colors.text,
+              textAlign: "right",
+              writingDirection: "rtl",
+              paddingVertical: 2,
+              paddingHorizontal: 0,
+              borderBottomWidth: 1,
+              borderBottomColor: "transparent",
+            }}
+          />
           <AppText variant="caption" tone="muted" numberOfLines={1}>
             {[
               weekdayLabel(day.weekday),
@@ -127,16 +139,17 @@ export function PlanDayCard({
         {readOnly ? null : (
           <IconButton
             icon={day.collapsed ? ChevronDown : ChevronUp}
-            label={day.collapsed ? "باز کردن روز" : "بستن روز"}
+            label={`${day.name.trim() || `روز ${toPersianDigits(index + 1)}`} — ${
+              day.collapsed ? "باز کردن" : "بستن"
+            }`}
+            accessibilityState={{ expanded: !day.collapsed }}
             onPress={() => onPatch({ collapsed: !day.collapsed })}
           />
         )}
-      </Pressable>
+      </View>
 
       {day.collapsed ? null : (
         <View style={{ gap: theme.spacing.sm }}>
-          <Input label="نام روز" value={day.name} onChangeText={(name) => onPatch({ name })} editable={!readOnly} />
-
           <View style={{ gap: 6 }}>
             <AppText variant="caption" weight="semibold" tone="secondary">
               روز هفته (اختیاری)
