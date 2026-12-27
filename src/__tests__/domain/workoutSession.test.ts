@@ -241,40 +241,50 @@ describe("card #42 · supersets in the runner", () => {
     ];
   }
 
-  it("keeps steps exercise-major — no interleaving", () => {
+  it("interleaves a superset by rounds (card #168)", () => {
     const state = createSession(block());
-    expect(state.steps.map((step) => stepKey(step))).toEqual(["0:1", "0:2", "1:1", "1:2", "2:1"]);
+    expect(state.steps.map((step) => stepKey(step))).toEqual([
+      "0:1",
+      "1:1",
+      "0:2",
+      "1:2",
+      "2:1",
+    ]);
   });
 
-  it("runs the whole block without rest and gives full rest on group exit", () => {
+  it("hands off inside a round with no rest; rests after the round's last member", () => {
     const exercises = block();
     let state = createSession(exercises);
 
-    state = run(state, [{ type: "confirm" }], exercises); // A set 1 → A set 2
+    state = run(state, [{ type: "confirm" }], exercises); // A1 → B1 (same round)
     expect(state.phase).toBe("work");
     expect(state.stepIndex).toBe(1);
     expect(state.restSkipped).toBe(true);
     expect(state.restRemaining).toBe(0);
 
-    state = run(state, [{ type: "confirm" }], exercises); // A set 2 → B set 1
+    state = run(state, [{ type: "confirm" }], exercises); // B1 → A2 (round boundary)
+    expect(state.phase).toBe("rest");
+    expect(state.restRemaining).toBe(90); // B's rest closes the round
+    expect(state.restSkipped).toBe(false);
+
+    state = run(state, [{ type: "skipRest" }], exercises); // A2
     expect(state.phase).toBe("work");
     expect(state.stepIndex).toBe(2);
-    expect(state.restSkipped).toBe(true);
+    expect(state.restSkipped).toBe(false);
 
-    state = run(state, [{ type: "confirm" }], exercises); // B set 1 → B set 2
+    state = run(state, [{ type: "confirm" }], exercises); // A2 → B2 (same round 2)
     expect(state.phase).toBe("work");
     expect(state.stepIndex).toBe(3);
     expect(state.restSkipped).toBe(true);
 
-    state = run(state, [{ type: "confirm" }], exercises); // B set 2 → out of the group
+    state = run(state, [{ type: "confirm" }], exercises); // B2 → solo C
     expect(state.phase).toBe("rest");
-    expect(state.restRemaining).toBe(90); // the current (last) exercise's rest
+    expect(state.restRemaining).toBe(90);
     expect(state.restSkipped).toBe(false);
 
     state = run(state, [{ type: "skipRest" }], exercises);
     expect(state.phase).toBe("work");
     expect(state.stepIndex).toBe(4);
-    expect(state.restSkipped).toBe(false);
   });
 
   it("treats a group that shrank to one row as solo", () => {
@@ -298,24 +308,31 @@ describe("card #42 · supersets in the runner", () => {
     const exercises = block();
     let state = createSession(exercises);
 
-    state = run(state, [{ type: "confirm" }, { type: "confirm" }], exercises); // at B set 1
-    expect(state.stepIndex).toBe(2);
+    state = run(state, [{ type: "confirm" }], exercises); // A1 → B1 (inside round)
+    expect(state.phase).toBe("work");
+    expect(state.stepIndex).toBe(1);
     expect(state.restSkipped).toBe(true);
 
-    state = run(state, [{ type: "previous" }], exercises); // back to A set 2
+    state = run(state, [{ type: "confirm" }], exercises); // B1 → rest before A2
+    expect(state.phase).toBe("rest");
+    expect(state.restSkipped).toBe(false);
+
+    // The rest screen still points at the confirmed step; previous goes to A1.
+    state = run(state, [{ type: "previous" }], exercises);
+    expect(state.phase).toBe("work");
+    expect(state.stepIndex).toBe(0);
+    expect(state.restSkipped).toBe(false);
+
+    state = run(state, [{ type: "skipSet" }], exercises); // forward to B1
+    expect(state.phase).toBe("work");
     expect(state.stepIndex).toBe(1);
     expect(state.restSkipped).toBe(false);
 
-    state = run(state, [{ type: "skipSet" }], exercises); // forward without rest
-    expect(state.stepIndex).toBe(2);
-    expect(state.restSkipped).toBe(false);
-
-    state = run(state, [{ type: "jumpTo", index: 3 }], exercises); // B set 2
+    state = run(state, [{ type: "jumpTo", index: 3 }], exercises); // B2
     expect(state.stepIndex).toBe(3);
     expect(state.restSkipped).toBe(false);
 
-    // Confirming inside the group still recomputes the rule…
-    state = run(state, [{ type: "confirm" }], exercises); // B set 2 → group exit
+    state = run(state, [{ type: "confirm" }], exercises); // B2 → solo C
     expect(state.phase).toBe("rest");
     expect(state.restSkipped).toBe(false);
   });

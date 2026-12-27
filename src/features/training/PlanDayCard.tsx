@@ -1,19 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
 import { Image } from "expo-image";
-import { ChevronDown, ChevronUp, Copy, Dumbbell, Info, Link2, Plus, Search, Trash2, Unlink, X } from "lucide-react-native";
+import { Check, ChevronDown, ChevronUp, Copy, Dumbbell, Info, Link2, Plus, Search, Trash2, Unlink, X, Zap } from "lucide-react-native";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, TextInput, View } from "react-native";
 
 import {
   WEEK_DAY_LABELS,
-  formatJalaliDate,
+  applySetCount,
   parseRepsList,
+  resolveDurationPerSet,
   resolveRepsPerSet,
+  setDurationAt,
+  setRepAt,
   toAsciiDigits,
   weekdayLabel,
   type ExerciseLibraryItem,
   type PlanDayDraft,
   type PlanExerciseDraft,
+  type ScheduleMode,
   supersetGroupsOf,
   supersetLetter,
   supersetPosition,
@@ -21,7 +25,6 @@ import {
 } from "@bashgino/domain";
 import type { ExerciseListItem, MuscleGroup } from "@bashgino/types";
 
-import { JalaliDateField } from "@/components/JalaliDateField";
 import { Button, IconButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/form";
 import { Sheet } from "@/components/ui/overlay";
@@ -30,6 +33,8 @@ import { AppText, ltrIsolate } from "@/components/ui/text";
 import { resolveMediaUrl } from "@/services/api/media";
 import * as api from "@/services/api/endpoints";
 import { useTheme } from "@/theme";
+
+import PerSetNumberInput from "./PerSetNumberInput";
 
 /**
  * One training day inside the plan editor.
@@ -42,6 +47,7 @@ export function PlanDayCard({
   day,
   index,
   readOnly,
+  scheduleMode = "WEEKLY",
   canMoveUp,
   canMoveDown,
   onPatch,
@@ -55,12 +61,16 @@ export function PlanDayCard({
   onLinkWithPrevious,
   onUngroup,
   onDissolve,
+  onGroupSuperset,
+  onClearSupersets,
   exerciseImages,
   exerciseNames,
 }: {
   day: PlanDayDraft;
   index: number;
   readOnly?: boolean;
+  /** Card #168: FLEXIBLE hides every weekday control; WEEKLY requires one. */
+  scheduleMode?: ScheduleMode;
   canMoveUp: boolean;
   canMoveDown: boolean;
   onPatch: (patch: Partial<PlanDayDraft>) => void;
@@ -77,12 +87,28 @@ export function PlanDayCard({
   onUngroup?: (exerciseKey: string) => void;
   /** Detach every row in a group. */
   onDissolve?: (group: string) => void;
+  /** Card #168 multi-select grouping: selected keys become one superset block. */
+  onGroupSuperset?: (exerciseKeys: string[]) => void;
+  /** Dissolve every superset in the day («حذف سوپرست»). */
+  onClearSupersets?: () => void;
   /** exerciseId → artwork URL, from the shared catalogue query. */
   exerciseImages?: Record<string, string>;
   /** exerciseId → localized name; plan payloads only carry the UUID. */
   exerciseNames?: Record<string, string>;
 }) {
   const theme = useTheme();
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const togglePicked = (key: string) =>
+    setPicked((current) =>
+      current.includes(key) ? current.filter((item) => item !== key) : [...current, key],
+    );
+  const finishGrouping = () => {
+    if (picked.length < 2 || !onGroupSuperset) return;
+    onGroupSuperset(picked);
+    setPicked([]);
+    setSelecting(false);
+  };
 
   // Superset chrome is per-day and follows first-appearance order. A group
   // that shrank to one row is solo again: the API keeps the opaque id, but the
@@ -127,13 +153,10 @@ export function PlanDayCard({
             }}
           />
           <AppText variant="caption" tone="muted" numberOfLines={1}>
-            {[
-              weekdayLabel(day.weekday),
-              `${toPersianDigits(day.exercises.length)} حرکت`,
-              day.scheduledDate ? formatJalaliDate(day.scheduledDate) : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
+            {(scheduleMode === "FLEXIBLE"
+              ? [`${toPersianDigits(day.exercises.length)} حرکت`]
+              : [weekdayLabel(day.weekday), `${toPersianDigits(day.exercises.length)} حرکت`]
+            ).join(" · ")}
           </AppText>
         </View>
         {readOnly ? null : (
@@ -150,44 +173,104 @@ export function PlanDayCard({
 
       {day.collapsed ? null : (
         <View style={{ gap: theme.spacing.sm }}>
-          <View style={{ gap: 6 }}>
-            <AppText variant="caption" weight="semibold" tone="secondary">
-              روز هفته (اختیاری)
-            </AppText>
-            <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-              <Button
-                label="آزاد"
-                size="sm"
-                variant={day.weekday === null ? "primary" : "secondary"}
-                disabled={readOnly}
-                onPress={() => onPatch({ weekday: null })}
-              />
-              {WEEK_DAY_LABELS.map((label, weekday) => {
-                const active = day.weekday === weekday;
-                return (
-                  <Button
-                    key={label}
-                    label={label}
-                    size="sm"
-                    variant={active ? "primary" : "secondary"}
-                    disabled={readOnly}
-                    onPress={() => onPatch({ weekday })}
-                  />
-                );
-              })}
+          {scheduleMode === "WEEKLY" ? (
+            <View style={{ gap: 6 }}>
+              <AppText variant="caption" weight="semibold" tone="secondary">
+                روز هفته
+              </AppText>
+              <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+                {WEEK_DAY_LABELS.map((label, weekday) => {
+                  const active = day.weekday === weekday;
+                  return (
+                    <Button
+                      key={label}
+                      label={label}
+                      size="sm"
+                      variant={active ? "primary" : "secondary"}
+                      disabled={readOnly}
+                      onPress={() => onPatch({ weekday })}
+                    />
+                  );
+                })}
+              </View>
             </View>
-          </View>
-
-          <JalaliDateField
-            label="تاریخ (اختیاری)"
-            value={day.scheduledDate}
-            onChange={(iso) => onPatch({ scheduledDate: iso })}
-            placeholder="بدون تاریخ"
-            allowClear
-            disabled={readOnly}
-          />
+          ) : null}
 
           <View style={{ gap: theme.spacing.sm }}>
+            {!readOnly && day.exercises.length >= 2 ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  borderRadius: theme.radius.md,
+                  backgroundColor: theme.colors.surfaceSubtle,
+                  paddingHorizontal: 10,
+                  paddingVertical: 8,
+                }}
+              >
+                {selecting ? (
+                  <>
+                    <AppText variant="caption" weight="semibold" tone="secondary">
+                      {picked.length > 0
+                        ? `${toPersianDigits(picked.length)} حرکت انتخاب شد`
+                        : "حرکت‌ها را انتخاب کنید"}
+                    </AppText>
+                    <View style={{ flexDirection: "row", gap: 6 }}>
+                      <Button
+                        label={`اتصال (${toPersianDigits(picked.length)})`}
+                        size="sm"
+                        icon={Link2}
+                        disabled={picked.length < 2}
+                        onPress={finishGrouping}
+                      />
+                      <Button
+                        label="لغو"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => {
+                          setSelecting(false);
+                          setPicked([]);
+                        }}
+                      />
+                    </View>
+                  </>
+                ) : (
+                  <>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                      <Zap size={14} color={theme.colors.brandInk} strokeWidth={2.2} />
+                      <AppText variant="caption" weight="bold" style={{ color: theme.colors.brandInk }}>
+                        سوپرست
+                      </AppText>
+                    </View>
+                    <View style={{ flexDirection: "row", gap: 6 }}>
+                      {activeGroups.length > 0 && onClearSupersets ? (
+                        <Button
+                          label="حذف سوپرست"
+                          size="sm"
+                          variant="ghost"
+                          onPress={onClearSupersets}
+                        />
+                      ) : null}
+                      <Button
+                        label="تنظیم سوپرست"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => {
+                          setSelecting(true);
+                          setPicked([]);
+                        }}
+                      />
+                    </View>
+                  </>
+                )}
+              </View>
+            ) : null}
+
             {day.exercises.length === 0 ? (
               <AppText variant="caption" tone="muted">
                 برای این روز حرکتی اضافه نشده است.
@@ -216,6 +299,9 @@ export function PlanDayCard({
                     onDissolve={
                       firstOfGroup && group && onDissolve ? () => onDissolve(group) : undefined
                     }
+                    selectMode={selecting}
+                    selected={picked.includes(exercise.key)}
+                    onToggleSelect={() => togglePicked(exercise.key)}
                     onPatch={(patch) => onPatchExercise(exercise.key, patch)}
                     onRemove={() => onRemoveExercise(exercise.key)}
                     onDuplicate={() => onDuplicateExercise(exercise.key)}
@@ -251,6 +337,101 @@ export function PlanDayCard({
   );
 }
 
+export function PerSetTargetFields({
+  exercise,
+  readOnly,
+  onPatch,
+}: {
+  exercise: PlanExerciseDraft;
+  readOnly?: boolean;
+  onPatch: (patch: Partial<PlanExerciseDraft>) => void;
+}) {
+  const timed = exercise.durationSeconds !== null;
+  const count = Math.max(1, Math.min(Number(exercise.sets) || 1, 50));
+  const values = timed
+    ? resolveDurationPerSet(exercise.durationSeconds ?? 30, exercise.durationList, count)
+    : resolveRepsPerSet(exercise.reps, exercise.repsList, count);
+  return (
+    <View style={{ gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+        <AppText variant="caption" weight="semibold" tone="secondary">
+          {timed ? "ثانیه" : "تکرار"} ({toPersianDigits(count)} ست)
+        </AppText>
+        {!readOnly ? (
+          <View style={{ flexDirection: "row", gap: 4 }}>
+            <Button
+              label="تکرار"
+              size="sm"
+              variant={!timed ? "primary" : "secondary"}
+              onPress={() => {
+                if (timed) onPatch({ durationSeconds: null });
+              }}
+            />
+            <Button
+              label="زمانی"
+              size="sm"
+              variant={timed ? "primary" : "secondary"}
+              onPress={() => {
+                if (!timed) {
+                  onPatch({
+                    durationSeconds: exercise.durationSeconds ?? 30,
+                    durationList: exercise.durationList ?? Array(count).fill(30),
+                  });
+                }
+              }}
+            />
+          </View>
+        ) : null}
+      </View>
+      {values.length > 1 && values.some((value) => value !== values[0]) ? (
+        <AppText variant="overline" tone="brand">
+          {ltrIsolate(values.map((value) => toPersianDigits(value)).join(" · "))}
+        </AppText>
+      ) : null}
+      {(() => {
+        const fields = values.map((value, index) => (
+          <PerSetNumberInput
+            key={index}
+            label={`ست ${toPersianDigits(index + 1)}`}
+            accessibilityLabel={`${timed ? "زمان" : "تکرار"} ست ${toPersianDigits(index + 1)}`}
+            value={value}
+            editable={!readOnly}
+            onCommit={(parsed) => {
+              if (timed) {
+                const next = setDurationAt(exercise, index, parsed);
+                onPatch({ durationList: next.durationList, durationSeconds: next.durationSeconds });
+              } else {
+                const next = setRepAt(exercise, index, parsed);
+                onPatch({ repsList: next.repsList });
+              }
+            }}
+          />
+        ));
+        if (count <= 6) {
+          return (
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              {values.map((_, index) => (
+                <View key={index} style={{ flex: 1, minWidth: 0 }}>
+                  {fields[index]}
+                </View>
+              ))}
+            </View>
+          );
+        }
+        return (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+            {values.map((_, index) => (
+              <View key={index} style={{ width: 52 }}>
+                {fields[index]}
+              </View>
+            ))}
+          </ScrollView>
+        );
+      })()}
+    </View>
+  );
+}
+
 function ExerciseRow({
   exercise,
   index,
@@ -261,6 +442,9 @@ function ExerciseRow({
   onLinkWithPrevious,
   onUngroup,
   onDissolve,
+  selectMode = false,
+  selected = false,
+  onToggleSelect,
   onPatch,
   onRemove,
   onDuplicate,
@@ -278,6 +462,9 @@ function ExerciseRow({
   onLinkWithPrevious?: () => void;
   onUngroup?: () => void;
   onDissolve?: () => void;
+  selectMode?: boolean;
+  selected?: boolean;
+  onToggleSelect?: () => void;
   onPatch: (patch: Partial<PlanExerciseDraft>) => void;
   onRemove: () => void;
   onDuplicate: () => void;
@@ -286,17 +473,6 @@ function ExerciseRow({
 }) {
   const theme = useTheme();
   const [expanded, setExpanded] = useState(false);
-  // Pyramid/variable scheme preview (card #43): a stored list or a
-  // "12-10-8" typed in the reps box resolves to one target per set. Only real
-  // lists preview — a uniform "8-12" would just repeat 8 and is noise. Timed
-  // rows never preview reps, because their duration is the prescription.
-  const repsPreview =
-    exercise.durationSeconds === null
-      ? exercise.repsList?.length
-        ? exercise.repsList
-        : parseRepsList(exercise.reps)
-      : null;
-
   return (
     <View
       style={{
@@ -315,6 +491,26 @@ function ExerciseRow({
       {/* RTL app: `row` lays the first child (artwork) on the right, mirroring
           the web day rows. `row-reverse` would push the artwork left. */}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        {selectMode ? (
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: selected }}
+            accessibilityLabel={`انتخاب ${exercise.name} برای سوپرست`}
+            onPress={onToggleSelect}
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 8,
+              borderWidth: 1,
+              alignItems: "center",
+              justifyContent: "center",
+              borderColor: selected ? theme.colors.primary : theme.colors.borderStrong,
+              backgroundColor: selected ? theme.colors.primary : theme.colors.surface,
+            }}
+          >
+            {selected ? <Check size={16} color={theme.colors.onPrimary} strokeWidth={2.5} /> : null}
+          </Pressable>
+        ) : null}
         <ExerciseThumb url={thumbnailUrl} size={40} />
         <View style={{ flex: 1, gap: 2 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
@@ -331,9 +527,13 @@ function ExerciseRow({
           </View>
           <AppText variant="caption" tone="muted" numberOfLines={1}>
             {`${toPersianDigits(exercise.sets)} ست · ${
-              exercise.durationSeconds !== null
-                ? `${toPersianDigits(exercise.durationSeconds)} ثانیه`
-                : `${toPersianDigits(exercise.reps || "—")} تکرار`
+              exercise.durationSeconds !== null && exercise.durationList && exercise.durationList.length > 0
+                ? `${resolveDurationPerSet(exercise.durationSeconds, exercise.durationList, exercise.sets).map((v) => toPersianDigits(v)).join(" · ")} ثانیه`
+                : exercise.durationSeconds !== null
+                  ? `${toPersianDigits(exercise.durationSeconds)} ثانیه`
+                  : exercise.repsList && exercise.repsList.length > 0
+                    ? `${resolveRepsPerSet(exercise.reps, exercise.repsList, exercise.sets).map((v) => toPersianDigits(v)).join(" · ")} تکرار`
+                    : `${toPersianDigits(exercise.reps || "—")} تکرار`
             } · استراحت ${toPersianDigits(
               Math.round(exercise.restSeconds / 60) || 0,
             )} دقیقه`}
@@ -353,32 +553,20 @@ function ExerciseRow({
               <Input
                 label="ست"
                 value={String(exercise.sets)}
-                onChangeText={(value) => onPatch({ sets: Number(toAsciiDigits(value).replace(/\D/g, "")) || 0 })}
+                onChangeText={(value) => {
+                  const next = applySetCount(
+                    exercise,
+                    Number(toAsciiDigits(value).replace(/\D/g, "")) || 0,
+                  );
+                  onPatch({ sets: next.sets, repsList: next.repsList, durationList: next.durationList });
+                }}
                 keyboardType="number-pad"
                 numeric
                 editable={!readOnly}
               />
             </View>
-            <View style={{ flex: 1 }}>
-              <Input
-                label="تکرار"
-                value={exercise.reps}
-                onChangeText={(reps) => onPatch({ reps })}
-                placeholder="8-12 یا 12-10-8"
-                numeric
-                editable={!readOnly}
-              />
-              {repsPreview ? (
-                <AppText variant="overline" tone="brand" style={{ marginTop: 4 }}>
-                  {ltrIsolate(
-                    resolveRepsPerSet(exercise.reps, repsPreview, exercise.sets)
-                      .map((target) => toPersianDigits(target))
-                      .join(" · "),
-                  )}
-                </AppText>
-              ) : null}
-            </View>
           </View>
+          <PerSetTargetFields exercise={exercise} readOnly={readOnly} onPatch={onPatch} />
 
           <View style={{ flexDirection: "row", gap: theme.spacing.sm }}>
             <View style={{ flex: 1 }}>
@@ -388,20 +576,6 @@ function ExerciseRow({
                 onChangeText={(value) => onPatch({ restSeconds: Number(toAsciiDigits(value).replace(/\D/g, "")) || 0 })}
                 keyboardType="number-pad"
                 numeric
-                editable={!readOnly}
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Input
-                label="زمان اجرا (ثانیه)"
-                value={exercise.durationSeconds === null ? "" : String(exercise.durationSeconds)}
-                onChangeText={(value) => {
-                  const cleaned = toAsciiDigits(value).replace(/\D/g, "");
-                  onPatch({ durationSeconds: cleaned ? Number(cleaned) : null });
-                }}
-                keyboardType="number-pad"
-                numeric
-                placeholder="برای حرکات زمان‌دار"
                 editable={!readOnly}
               />
             </View>

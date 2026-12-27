@@ -11,7 +11,12 @@ import { ErrorState, SkeletonCard } from "@/components/ui/layout";
 import { Sheet, useSnackbar } from "@/components/ui/overlay";
 import { Badge, Card, EmptyState, MetaChip, SectionHeader } from "@/components/ui/surface";
 import { AppText } from "@/components/ui/text";
-import { ExercisePickerSheet, PlanDayCard } from "@/features/training/PlanDayCard";
+import ActivePlanConflictSheet, {
+  conflictListFromError,
+  type ActivePlanConflict,
+} from "@/features/training/ActivePlanConflictSheet";
+import { PlanDayCard } from "@/features/training/PlanDayCard";
+import { BuilderExerciseWizardSheet } from "@/features/training/BuilderExerciseWizardSheet";
 import { ScheduleModePicker } from "@/features/training/ScheduleModePicker";
 import { claimBuilderTab, resolveBuilderTabIntent } from "@/features/training/builderTab";
 import { useClients, usePlanTemplate } from "@/hooks/queries";
@@ -24,6 +29,7 @@ import { useOrgId } from "@/store/session";
 import { useTheme } from "@/theme";
 import {
   CUSTOM_GOAL,
+  MAX_TRAINING_DAYS,
   TRAINING_GOALS,
   assignmentDiff,
   buildTemplatePayload,
@@ -36,12 +42,16 @@ import {
   hydrateTemplateDays,
   hydrateTemplateMeta,
   newSupersetGroup,
+  nextFreeWeekday,
+  normaliseScheduleDays,
+  normaliseSupersetGroups,
   templateScheduleMode,
   toPersianDigits,
   validateTemplateMeta,
   validateWorkoutDays,
   type ExerciseLibraryItem,
   type PlanDayDraft,
+  type PlanExerciseDraft,
   type PlanTemplateMetaDraft,
   type ScheduleMode,
 } from "@bashgino/domain";
@@ -100,6 +110,7 @@ export default function TrainingBuilderScreen() {
   const [assignBusy, setAssignBusy] = useState(false);
   const assignBusyRef = useRef(false);
   const [assignError, setAssignError] = useState<string | null>(null);
+  const [activeConflicts, setActiveConflicts] = useState<ActivePlanConflict[]>([]);
   // The id whose server document is currently in `days`/`meta`/`scheduleMode`/
   // `assignees`. A state (not a ref) because the auto-save hook has to render
   // with the bit: a write may only start once this equals the route id.
@@ -173,7 +184,7 @@ export default function TrainingBuilderScreen() {
       const reason =
         error instanceof Error && error.message.trim()
           ? error.message.trim()
-          : "ذخیره خودکار انجام نشد؛ دوباره تلاش کنید.";
+          : "ذخیره تغییرات انجام نشد؛ دوباره تلاش کنید.";
       throw new Error(reason);
     }
     void queryClient.invalidateQueries({ queryKey: ["plan-templates", orgId] });
@@ -188,20 +199,33 @@ export default function TrainingBuilderScreen() {
     signature: payloadSignature,
     save: saveContent,
   });
-  const { retry: retryAutoSave, flush: flushAutoSave } = autoSave;
+  const { flush: flushAutoSave } = autoSave;
 
   const patchDay = (dayKey: string, patch: Partial<PlanDayDraft>) => {
+    if (patch.weekday !== undefined && scheduleMode === "FLEXIBLE" && patch.weekday !== null) {
+      return;
+    }
     setDays((current) => current.map((day) => (day.key === dayKey ? { ...day, ...patch } : day)));
   };
 
   const addDay = () => {
-    setDays((current) => [...current, createDay(current, scheduleMode)]);
+    if (days.length >= MAX_TRAINING_DAYS) return;
+    setDays((current) =>
+      current.length >= MAX_TRAINING_DAYS ? current : [...current, createDay(current, scheduleMode)],
+    );
   };
 
-  const addExercise = (dayKey: string, item: ExerciseLibraryItem) => {
+  const handleScheduleModeChange = (mode: ScheduleMode) => {
+    setDays((current) => normaliseScheduleDays(current, mode));
+    setScheduleMode(mode);
+  };
+
+  const addExerciseDrafts = (dayKey: string, drafts: PlanExerciseDraft[]) => {
     setDays((current) =>
       current.map((day) =>
-        day.key === dayKey ? { ...day, exercises: [...day.exercises, createExerciseDraft(item)] } : day,
+        day.key === dayKey
+          ? { ...day, exercises: [...day.exercises, ...drafts.map((draft) => ({ ...draft }))] }
+          : day,
       ),
     );
   };
@@ -229,8 +253,10 @@ export default function TrainingBuilderScreen() {
         day.key === dayKey
           ? {
               ...day,
-              exercises: day.exercises.map((exercise) =>
-                keys.has(exercise.key) ? { ...exercise, supersetGroup: group } : exercise,
+              exercises: normaliseSupersetGroups(
+                day.exercises.map((exercise) =>
+                  keys.has(exercise.key) ? { ...exercise, supersetGroup: group } : exercise,
+                ),
               ),
             }
           : day,
@@ -238,11 +264,34 @@ export default function TrainingBuilderScreen() {
     );
   };
 
-  /** A superset needs two legs — one row is never a group (shared rule). */
+  /**
+   * Card #168: selected rows become one contiguous block at the first selected
+   * row's position (relative order kept), then normalised to the shared
+   * contiguous-block invariant.
+   */
   const groupSuperset = (dayKey: string, exerciseKeys: string[]) => {
     if (new Set(exerciseKeys).size < 2) return null;
     const group = newSupersetGroup();
-    setExerciseGroup(dayKey, exerciseKeys, group);
+    const wanted = new Set(exerciseKeys);
+    setDays((current) =>
+      current.map((day) => {
+        if (day.key !== dayKey) return day;
+        const selected = day.exercises.filter((exercise) => wanted.has(exercise.key));
+        if (selected.length < 2) return day;
+        const firstIndex = day.exercises.findIndex((exercise) => wanted.has(exercise.key));
+        const before = day.exercises
+          .slice(0, firstIndex)
+          .filter((exercise) => !wanted.has(exercise.key));
+        const after = day.exercises
+          .slice(firstIndex)
+          .filter((exercise) => !wanted.has(exercise.key));
+        const members = selected.map((exercise) => ({ ...exercise, supersetGroup: group }));
+        return {
+          ...day,
+          exercises: normaliseSupersetGroups([...before, ...members, ...after]),
+        };
+      }),
+    );
     return group;
   };
 
@@ -259,6 +308,19 @@ export default function TrainingBuilderScreen() {
               exercises: day.exercises.map((exercise) =>
                 exercise.supersetGroup === group ? { ...exercise, supersetGroup: null } : exercise,
               ),
+            }
+          : day,
+      ),
+    );
+  };
+
+  const clearDaySupersets = (dayKey: string) => {
+    setDays((current) =>
+      current.map((day) =>
+        day.key === dayKey
+          ? {
+              ...day,
+              exercises: day.exercises.map((exercise) => ({ ...exercise, supersetGroup: null })),
             }
           : day,
       ),
@@ -286,7 +348,7 @@ export default function TrainingBuilderScreen() {
    * The one explicit write left on the screen: reconciling who receives the
    * plan. Content is flushed first so the copies sync the payload on screen.
    */
-  const applyAssignment = async () => {
+  const applyAssignment = async (confirmSupersede = false) => {
     if (assignBusyRef.current) return;
     setAssignError(null);
     assignBusyRef.current = true;
@@ -305,11 +367,14 @@ export default function TrainingBuilderScreen() {
       await api.setPlanTemplateAssignments(orgId as string, templateId as string, {
         client_profile_ids: assignees,
         sync_content: true,
+        ...(confirmSupersede ? { confirm_supersede: true } : {}),
       });
       setServerAssignees(assignees);
+      setActiveConflicts([]);
       setAssignOpen(false);
       void queryClient.invalidateQueries({ queryKey: qk.planTemplate(orgId, templateId ?? "") });
       void queryClient.invalidateQueries({ queryKey: ["plan-templates", orgId] });
+      void queryClient.invalidateQueries({ queryKey: ["clients", orgId] });
       show(
         before.added.length || before.removed.length
           ? "تخصیص شاگردان اعمال شد."
@@ -317,7 +382,14 @@ export default function TrainingBuilderScreen() {
         "success",
       );
     } catch (error: unknown) {
-      setAssignError(assignmentApplyErrorMessage(error));
+      const conflicts = conflictListFromError(error);
+      const code = (error as { code?: string } | null)?.code;
+      if (code === "ACTIVE_PLAN_EXISTS" && conflicts.length > 0) {
+        setActiveConflicts(conflicts);
+        setAssignOpen(false);
+      } else {
+        setAssignError(assignmentApplyErrorMessage(error));
+      }
     } finally {
       assignBusyRef.current = false;
       setAssignBusy(false);
@@ -343,9 +415,6 @@ export default function TrainingBuilderScreen() {
 
   const exerciseCount = days.reduce((total, day) => total + day.exercises.length, 0);
   const diff = assignmentDiff(serverAssignees, assignees);
-  const saving = autoSave.state === "saving" || autoSave.state === "pending";
-  const saveFailed = autoSave.state === "error";
-
   return (
     <AppScreen
       showHeader={false}
@@ -376,19 +445,8 @@ export default function TrainingBuilderScreen() {
         </AppText>
         <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
           {exerciseCount > 0 ? <Badge label="آماده تخصیص" tone="success" /> : <Badge label="ناقص" tone="warning" />}
-          {!readOnly && saving ? <Badge label="در حال ذخیره…" tone="warning" /> : null}
-          {!readOnly && autoSave.state === "saved" ? <Badge label="ذخیره شد" tone="success" /> : null}
-          {!readOnly && autoSave.state === "blocked" ? (
-            <Badge label="نیازمند اصلاح" tone="warning" />
-          ) : null}
-          {!readOnly && saveFailed ? <Badge label="ذخیره نشد" tone="error" /> : null}
           {readOnly ? <Badge label="فقط مشاهده" tone="neutral" /> : null}
         </View>
-        {!readOnly && autoSave.state === "blocked" ? (
-          <AppText variant="caption" tone="secondary">
-            برای ذخیره خودکار، خطاهای برنامه را برطرف کنید.
-          </AppText>
-        ) : null}
       </View>
 
       <Card style={{ gap: 10 }}>
@@ -421,7 +479,7 @@ export default function TrainingBuilderScreen() {
 
       <ScheduleModePicker
         value={scheduleMode}
-        onChange={setScheduleMode}
+        onChange={handleScheduleModeChange}
         disabled={readOnly}
       />
 
@@ -440,6 +498,7 @@ export default function TrainingBuilderScreen() {
               day={day}
               index={index}
               readOnly={readOnly}
+              scheduleMode={scheduleMode}
               canMoveUp={index > 0}
               canMoveDown={index < days.length - 1}
               onPatch={(patch) => patchDay(day.key, patch)}
@@ -447,7 +506,14 @@ export default function TrainingBuilderScreen() {
                 setDays((current) => current.filter((entry) => entry.key !== day.key));
               }}
               onDuplicate={() => {
-                setDays((current) => [...current, duplicateDay(day)]);
+                setDays((current) => {
+                  if (current.length >= MAX_TRAINING_DAYS) return current;
+                  const copy = duplicateDay(
+                    day,
+                    scheduleMode === "FLEXIBLE" ? null : nextFreeWeekday(current),
+                  );
+                  return [...current, copy];
+                });
               }}
               onMove={(direction) => {
                 setDays((current) => {
@@ -458,7 +524,11 @@ export default function TrainingBuilderScreen() {
                   const moved = next[at] as PlanDayDraft;
                   next[at] = next[target] as PlanDayDraft;
                   next[target] = moved;
-                  return next;
+                  return next.map((entry) =>
+                    entry.key === day.key
+                      ? { ...entry, exercises: normaliseSupersetGroups(entry.exercises) }
+                      : entry,
+                  );
                 });
               }}
               exerciseImages={catalogue.data?.images ?? {}}
@@ -469,7 +539,12 @@ export default function TrainingBuilderScreen() {
                 setDays((current) =>
                   current.map((entry) =>
                     entry.key === day.key
-                      ? { ...entry, exercises: entry.exercises.filter((row) => row.key !== exerciseKey) }
+                      ? {
+                          ...entry,
+                          exercises: normaliseSupersetGroups(
+                            entry.exercises.filter((row) => row.key !== exerciseKey),
+                          ),
+                        }
                       : entry,
                   ),
                 );
@@ -480,8 +555,10 @@ export default function TrainingBuilderScreen() {
                     entry.key === day.key
                       ? {
                           ...entry,
-                          exercises: entry.exercises.flatMap((row) =>
-                            row.key === exerciseKey ? [row, duplicateExercise(row)] : [row],
+                          exercises: normaliseSupersetGroups(
+                            entry.exercises.flatMap((row) =>
+                              row.key === exerciseKey ? [row, duplicateExercise(row)] : [row],
+                            ),
                           ),
                         }
                       : entry,
@@ -491,6 +568,8 @@ export default function TrainingBuilderScreen() {
               onLinkWithPrevious={(exerciseKey) => linkWithPrevious(day.key, exerciseKey)}
               onUngroup={(exerciseKey) => ungroupExercise(day.key, exerciseKey)}
               onDissolve={(group) => dissolveSuperset(day.key, group)}
+              onGroupSuperset={(exerciseKeys) => groupSuperset(day.key, exerciseKeys)}
+              onClearSupersets={() => clearDaySupersets(day.key)}
             />
           ))
         )}
@@ -500,20 +579,11 @@ export default function TrainingBuilderScreen() {
         )}
       </View>
 
-      {autoSave.error ? (
-        <Card style={{ backgroundColor: theme.colors.errorSubtle, borderColor: theme.colors.errorBorder, gap: 8 }}>
-          <AppText variant="caption" style={{ color: theme.colors.error }}>
-            {autoSave.error}
-          </AppText>
-          <Button label="تلاش مجدد" variant="secondary" size="sm" onPress={retryAutoSave} />
-        </Card>
-      ) : null}
-
-      <ExercisePickerSheet
+      <BuilderExerciseWizardSheet
         visible={Boolean(pickerDay)}
         onClose={() => setPickerDay(null)}
-        onSelect={(item) => {
-          if (pickerDay) addExercise(pickerDay, item);
+        onConfirm={(drafts) => {
+          if (pickerDay) addExerciseDrafts(pickerDay, drafts);
         }}
       />
 
@@ -643,15 +713,30 @@ export default function TrainingBuilderScreen() {
                       backgroundColor: checked ? theme.colors.primarySubtle : theme.colors.surface,
                     }}
                   >
-                    <AppText variant="body" weight="medium">
-                      {client.user?.full_name ?? "بدون نام"}
-                    </AppText>
+                    <View style={{ gap: 2 }}>
+                      <AppText variant="body" weight="medium">
+                        {client.user?.full_name ?? "بدون نام"}
+                      </AppText>
+                      {client.active_plan ? (
+                        <AppText variant="caption" style={{ color: theme.colors.warning }} numberOfLines={1}>
+                          برنامه فعال: {client.active_plan.name}
+                        </AppText>
+                      ) : null}
+                    </View>
                   </Card>
                 );
               })
           )}
         </View>
       </Sheet>
+
+      <ActivePlanConflictSheet
+        visible={activeConflicts.length > 0}
+        conflicts={activeConflicts}
+        busy={assignBusy}
+        onConfirm={() => void applyAssignment(true)}
+        onClose={() => setActiveConflicts([])}
+      />
     </AppScreen>
   );
 }

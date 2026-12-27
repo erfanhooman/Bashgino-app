@@ -455,7 +455,7 @@ describe("card #60 · navigation guards (M4)", () => {
     // An edit auto-saves, then a refetch that returns the same template.
     await fireEvent.press(first(screen.getAllByRole("button", { name: "افزودن روز" })));
     await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1), { timeout: 2000 });
-    expect(await screen.findByText("ذخیره شد")).toBeTruthy();
+    expect(screen.queryByText("ذخیره شد")).toBeNull();
 
     refetch(builder);
     expect(builder.refetch).toHaveBeenCalledTimes(1);
@@ -613,17 +613,17 @@ describe("card #60 · no save/assign delta (#65 boundary)", () => {
   });
 
   it("keeps the plan's schedule mode when auto-saving", async () => {
-    // EXACT plans are shaped on the web; the phone must carry the mode through
-    // untouched instead of resetting it to the WEEKLY default.
-    const exact = assignablePlan({
-      schedule_mode: "EXACT",
+    // A WEEKLY plan must carry its mode through untouched instead of resetting
+    // it to the FLEXIBLE default (card #162: two modes only).
+    const weekly = assignablePlan({
+      schedule_mode: "WEEKLY",
       days: [
         {
           id: "day-1",
           day_number: 1,
           name: "روز اول",
           order_index: 0,
-          scheduled_date: "2026-11-10",
+          weekday: 0,
           exercises: [
             {
               id: "row-1",
@@ -638,8 +638,8 @@ describe("card #60 · no save/assign delta (#65 boundary)", () => {
         },
       ],
     });
-    jest.mocked(api.updatePlanTemplate).mockResolvedValue(exact);
-    stubBuilder(exact, [client("c1", "سارا محمدی", "ACTIVE")]);
+    jest.mocked(api.updatePlanTemplate).mockResolvedValue(weekly);
+    stubBuilder(weekly, [client("c1", "سارا محمدی", "ACTIVE")]);
     mockParams.current = { id: "tpl-1" };
 
     const screen = await renderScreen(<TrainingBuilderScreen />);
@@ -652,9 +652,10 @@ describe("card #60 · no save/assign delta (#65 boundary)", () => {
     const [, , payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
       string,
       string,
-      { schedule_mode: string; days: { scheduled_date: string | null }[] },
+      { schedule_mode: string; days: { weekday: number | null }[] },
     ];
-    expect(payload.schedule_mode).toBe("EXACT");
+    expect(payload.schedule_mode).toBe("WEEKLY");
+    expect(payload.days[0]?.weekday).toBe(0);
   });
 
   it("keeps every save affordance hidden on a read-only plan", async () => {

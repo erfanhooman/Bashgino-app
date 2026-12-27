@@ -79,7 +79,6 @@ const day = {
   description: null,
   order_index: 1,
   weekday: 0,
-  scheduled_date: null,
   exercises: [
     {
       id: "row-1",
@@ -128,8 +127,8 @@ function finishedMachine() {
       stepIndex: 0,
       phase: "finish",
       completed: { "0:1": true },
-      reps: {},
-      weights: {},
+      reps: { "0:1": 10 },
+      weights: { "0:1": 42.5 },
       restRemaining: 0,
       restTotal: 0,
       workRemaining: 0,
@@ -227,7 +226,7 @@ async function pressFinish() {
       <SessionScreen />
     </Providers>,
   );
-  await fireEvent.press(await screen.findByText("ثبت و پایان"));
+  await fireEvent.press(await screen.findByRole("button", { name: "اتمام تمرین" }));
 }
 
 function escapeRegExp(value: string): string {

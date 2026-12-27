@@ -218,7 +218,7 @@ describe("T1 — the local draft mechanism is gone from the mobile tree", () => 
 });
 
 describe("T2 — an edit auto-saves the full payload", () => {
-  it("writes nothing on open, PATCHes after the edit and shows the saved status", async () => {
+  it("writes nothing on open and PATCHes after the edit without any save chrome", async () => {
     stubBuilder(assignablePlan(), [client("c1", "سارا محمدی")]);
 
     const screen = await renderScreen(<TrainingBuilderScreen />);
@@ -248,7 +248,7 @@ describe("T2 — an edit auto-saves the full payload", () => {
     expect(Array.isArray(payload.days)).toBe(true);
     expect((payload.days as unknown[]).length).toBe(1);
 
-    expect(await screen.findByText("ذخیره شد")).toBeTruthy();
+    expect(screen.queryByText("ذخیره شد")).toBeNull();
     expect(storage.setItem).not.toHaveBeenCalledWith(
       expect.stringContaining("plan_draft"),
       expect.anything(),
@@ -259,7 +259,7 @@ describe("T2 — an edit auto-saves the full payload", () => {
 });
 
 describe("T3 — invalid content blocks the auto-save", () => {
-  it("sends nothing while the title is empty and reports the blocked status", async () => {
+  it("sends nothing while the title is empty (silent block, no status badge)", async () => {
     stubBuilder(assignablePlan());
 
     const screen = await renderScreen(<TrainingBuilderScreen />);
@@ -273,7 +273,7 @@ describe("T3 — invalid content blocks the auto-save", () => {
       await new Promise((resolve) => setTimeout(resolve, 120));
     });
     expect(api.updatePlanTemplate).not.toHaveBeenCalled();
-    expect(screen.getByText("نیازمند اصلاح")).toBeTruthy();
+    expect(screen.queryByText("نیازمند اصلاح")).toBeNull();
 
     // Fixing the title resumes the save without another trigger.
     await fireEvent.changeText(screen.getAllByDisplayValue("")[0]!, "برنامه قدرتی ۲");
@@ -288,8 +288,8 @@ describe("T3 — invalid content blocks the auto-save", () => {
   });
 });
 
-describe("T4 — a failed write surfaces its message and retry saves", () => {
-  it("shows the error card, keeps the editor, and «تلاش مجدد» re-sends once", async () => {
+describe("T4 — a failed write stays silent and a later edit re-arms the save", () => {
+  it("keeps the editor with no error chrome, then a new edit re-sends once", async () => {
     jest
       .mocked(api.updatePlanTemplate)
       .mockRejectedValueOnce(new Error("شبکه قطع است."))
@@ -301,14 +301,16 @@ describe("T4 — a failed write surfaces its message and retry saves", () => {
 
     await fireEvent.press(screen.getByRole("button", { name: "برنامه آزاد" }));
 
-    expect(await screen.findByText("شبکه قطع است.", {}, { timeout: 2000 })).toBeTruthy();
-    expect(screen.getByText("ذخیره نشد")).toBeTruthy();
-    expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    expect(screen.queryByText("شبکه قطع است.")).toBeNull();
+    expect(screen.queryByText("ذخیره نشد")).toBeNull();
+    expect(screen.queryByRole("button", { name: "تلاش مجدد" })).toBeNull();
 
-    await fireEvent.press(screen.getByRole("button", { name: "تلاش مجدد" }));
+    await fireEvent.press(screen.getByRole("button", { name: "ویرایش اطلاعات" }));
+    await fireEvent.changeText(await screen.findByDisplayValue("برنامه قدرتی"), "برنامه قدرتی ۲");
+    await fireEvent.press(screen.getByRole("button", { name: "ذخیره اطلاعات" }));
 
-    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText("ذخیره شد")).toBeTruthy();
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(2), { timeout: 2000 });
     expect(router.replace).not.toHaveBeenCalled();
     expect(router.back).not.toHaveBeenCalled();
   });

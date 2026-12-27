@@ -6,6 +6,7 @@ import {
   hydrateWorkoutDays,
   isRepsValueValid,
   newSupersetGroup,
+  normaliseScheduleDays,
   normalizeRepsInput,
   serializeWorkoutDays,
   supersetGroupsOf,
@@ -38,7 +39,6 @@ function day(overrides: Partial<PlanDayDraft> = {}): PlanDayDraft {
     name: "سینه و پشت بازو",
     collapsed: false,
     weekday: 0,
-    scheduledDate: null,
     exercises: [exercise()],
     ...overrides,
   };
@@ -108,7 +108,6 @@ describe("training plan contract", () => {
         name: "روز اول",
         order_index: 1,
         weekday: 0,
-        scheduled_date: null,
         exercises: [
           {
             exercise: "ex-1",
@@ -175,9 +174,13 @@ describe("training plan contract", () => {
     expect(validation.form.schedule).toContain("دوشنبه");
   });
 
-  it("requires a date for every day in exact mode", () => {
-    const validation = validateWorkoutDays([day({ scheduledDate: null })], { scheduleMode: "EXACT" });
-    expect(validation.days["day-1"]?.scheduledDate).toBeTruthy();
+  it("accepts any weekday combination in flexible mode", () => {
+    const validation = validateWorkoutDays(
+      [day({ key: "a", weekday: 2 }), day({ key: "b", weekday: 2 })],
+      { scheduleMode: "FLEXIBLE" },
+    );
+    expect(validation.valid).toBe(true);
+    expect(validation.form.schedule).toBeUndefined();
   });
 
   it("normalises Persian digits and dashes in reps", () => {
@@ -220,7 +223,6 @@ describe("training plan contract", () => {
         name: "روز اول",
         order_index: 1,
         weekday: 0,
-        scheduled_date: null,
         exercises: [
           {
             exercise: { id: "ex-9", canonical_name: "Squat", localized_name: "اسکوات" },
@@ -266,8 +268,14 @@ describe("card #42 · superset contract", () => {
   it("writes the exact key the web hydrator reads", () => {
     // Parity with `frontend/src/lib/trainingBuilder.ts`: the web reads
     // `exercise.superset_group`, so a camelCase payload would silent-strip.
+    // Card #168: a real superset needs a contiguous pair.
     const payload = serializeWorkoutDays([
-      day({ exercises: [exercise({ supersetGroup: "ss-parity" })] }),
+      day({
+        exercises: [
+          exercise({ key: "a", supersetGroup: "ss-parity" }),
+          exercise({ key: "b", supersetGroup: "ss-parity" }),
+        ],
+      }),
     ]);
     const row = payload[0]?.exercises[0] as unknown as Record<string, unknown>;
 
@@ -277,10 +285,34 @@ describe("card #42 · superset contract", () => {
 
   it("truncates an over-long id to the API's 36 characters", () => {
     const long = `ss-${"x".repeat(60)}`;
-    const payload = serializeWorkoutDays([day({ exercises: [exercise({ supersetGroup: long })] })]);
+    const payload = serializeWorkoutDays([
+      day({
+        exercises: [
+          exercise({ key: "a", supersetGroup: long }),
+          exercise({ key: "b", supersetGroup: long }),
+        ],
+      }),
+    ]);
 
     expect(payload[0]?.exercises[0]?.superset_group).toHaveLength(36);
     expect(payload[0]?.exercises[0]?.superset_group).toBe(long.slice(0, 36));
+  });
+
+  it("clears singleton and scattered superset ids (contiguous-block invariant)", () => {
+    const solo = serializeWorkoutDays([
+      day({ exercises: [exercise({ key: "a", supersetGroup: "ss-single" })] }),
+    ]);
+    expect(solo[0]?.exercises[0]?.superset_group).toBeNull();
+    const scattered = serializeWorkoutDays([
+      day({
+        exercises: [
+          exercise({ key: "a", supersetGroup: "ss-split" }),
+          exercise({ key: "b" }),
+          exercise({ key: "c", supersetGroup: "ss-split" }),
+        ],
+      }),
+    ]);
+    expect(scattered[0]?.exercises.map((row) => row.superset_group)).toEqual([null, null, null]);
   });
 
   it("round-trips groups through serialize → hydrate → serialize", () => {
@@ -335,10 +367,11 @@ describe("card #42 · superset contract", () => {
       },
     ]);
 
+    // Card #168: a lone stored id is cleared (no superset of one).
     expect(hydrated[0]?.exercises.map((row) => row.supersetGroup)).toEqual([
       null,
       null,
-      "ss-legacy",
+      null,
     ]);
   });
 
@@ -368,63 +401,92 @@ describe("flexible schedule parity (#91)", () => {
   it("creates a dateless, weekday-free day in FLEXIBLE mode", () => {
     const created = createDay([], "FLEXIBLE");
     expect(created.weekday).toBeNull();
-    expect(created.scheduledDate).toBeNull();
+    expect("scheduledDate" in created).toBe(false);
   });
 
-  it("serializes free days as null and keeps opt-in weekday/date", () => {
+  it("serializes free days as null (even if a stored weekday lingers) — no date field", () => {
     const payload = serializeWorkoutDays(
-      [
-        day({ weekday: null, scheduledDate: null }),
-        day({ key: "day-2", weekday: 2, scheduledDate: "2026-12-01" }),
-      ],
+      [day({ weekday: null }), day({ key: "day-2", weekday: 2 })],
       "FLEXIBLE",
     );
 
     expect(payload[0]?.weekday).toBeNull();
-    expect(payload[0]?.scheduled_date).toBeNull();
-    expect(payload[1]?.weekday).toBe(2);
-    expect(payload[1]?.scheduled_date).toBe("2026-12-01");
+    expect(payload[1]?.weekday).toBeNull();
+    expect(payload[0] && "scheduled_date" in payload[0]).toBe(false);
   });
 
-  it("does not require a date or clash on weekday/date in FLEXIBLE", () => {
+  it("normalises days on mode switch: flex clears weekdays, weekly fills unique ones", () => {
+    const cleared = normaliseScheduleDays(
+      [day({ weekday: 2, name: "دوشنبه" }), day({ key: "day-2", weekday: 4, name: "روز پا" })],
+      "FLEXIBLE",
+    );
+    expect(cleared.map((row) => row.weekday)).toEqual([null, null]);
+    // Auto weekday name becomes positional; a coach-given name stays.
+    expect(cleared[0]?.name).toBe("روز 1");
+    expect(cleared[1]?.name).toBe("روز پا");
+
+    const filled = normaliseScheduleDays(
+      [day({ weekday: null }), day({ key: "day-2", weekday: 0 }), day({ key: "day-3", weekday: 0 })],
+      "WEEKLY",
+    );
+    expect(filled.map((row) => row.weekday)).toEqual([1, 0, 2]);
+  });
+
+  it("requires a weekday on every day in WEEKLY before validating", () => {
+    const result = validateWorkoutDays([day({ name: "روز بی‌روز", weekday: null })], {
+      scheduleMode: "WEEKLY",
+    });
+    expect(result.valid).toBe(false);
+    expect(result.form.schedule).toContain("باید به یک روز هفته اختصاص پیدا کند");
+  });
+
+  it("does not clash on weekdays in FLEXIBLE and keeps weekly positional slots", () => {
     const result = validateWorkoutDays(
       [
-        day({ weekday: 0, scheduledDate: "2026-12-01" }),
-        day({ key: "day-2", weekday: 0, scheduledDate: "2026-12-01" }),
-        day({ key: "day-3", weekday: null, scheduledDate: null }),
+        day({ weekday: 0 }),
+        day({ key: "day-2", weekday: 0 }),
+        day({ key: "day-3", weekday: null }),
       ],
       { scheduleMode: "FLEXIBLE" },
     );
 
     expect(result.valid).toBe(true);
     expect(result.form.schedule).toBeUndefined();
+
+    const weekly = serializeWorkoutDays(
+      [day({ weekday: null }), day({ key: "day-2", weekday: 4 })],
+      "WEEKLY",
+    );
+    expect(weekly[0]?.weekday).toBe(0);
+    expect(weekly[1]?.weekday).toBe(4);
   });
 
-  it("hydrates an absent weekday as a free day", () => {
-    const hydrated = hydrateWorkoutDays([
-      {
-        day_number: 1,
-        name: "روز آزاد",
-        order_index: 1,
-        weekday: null,
-        scheduled_date: null,
-        exercises: [],
-      },
-    ]);
+  it("hydrates an absent weekday as a free day in FLEXIBLE mode", () => {
+    const hydrated = hydrateWorkoutDays(
+      [
+        {
+          day_number: 1,
+          name: "روز آزاد",
+          order_index: 1,
+          weekday: null,
+          exercises: [],
+        },
+      ],
+      "FLEXIBLE",
+    );
 
     expect(hydrated[0]?.weekday).toBeNull();
-    expect(hydrated[0]?.scheduledDate).toBeNull();
   });
 
-  it("builds a template payload with the chosen mode and optional date", () => {
+  it("builds a template payload with the chosen mode and no date field", () => {
     const payload = buildTemplatePayload(
       { name: "برنامه آزاد", goal: "GENERAL", customGoal: "", description: "" },
-      [day({ weekday: null, scheduledDate: "2026-12-01" })],
+      [day({ weekday: null })],
       "FLEXIBLE",
     );
 
     expect(payload.schedule_mode).toBe("FLEXIBLE");
     expect(payload.days[0]?.weekday).toBeNull();
-    expect(payload.days[0]?.scheduled_date).toBe("2026-12-01");
+    expect(payload.days[0] && "scheduled_date" in payload.days[0]).toBe(false);
   });
 });

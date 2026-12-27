@@ -12,6 +12,7 @@ import type {
   ClientProfile,
   DashboardSummary,
   NotificationPage,
+  PlanAdherence,
   PlanTemplate,
   TodayWorkout,
   TrainingPlan,
@@ -116,6 +117,15 @@ export function useWorkoutSchedule(orgId: string | null) {
     // Same window as the offline pack (card #46): a session the pack stores
     // must also be reachable from the hub's list.
     queryFn: () => api.getWorkoutSchedule(orgId as string, { days: PLAN_SCHEDULE_WINDOW_DAYS }),
+    enabled: Boolean(orgId),
+  });
+}
+
+/** Trailing-30-day schedule adherence for the active plan (history page). */
+export function usePlanAdherence(orgId: string | null) {
+  return useQuery<PlanAdherence>({
+    queryKey: qk.adherence(orgId),
+    queryFn: () => api.getPlanAdherence(orgId as string, { days: 30 }),
     enabled: Boolean(orgId),
   });
 }

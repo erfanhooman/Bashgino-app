@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from "expo-router";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
 import {
   Check,
@@ -19,32 +19,25 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { BackHandler, Pressable, ScrollView, TextInput, View } from "react-native";
 import { Image } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { randomUUID } from "expo-crypto";
 
 import { OfflineStatusLine } from "@/components/offline/OfflineStatus";
 import { Button, IconButton } from "@/components/ui/button";
-import { Input } from "@/components/ui/form";
-import { ErrorState, LoadingBlock, ProgressBar } from "@/components/ui/layout";
+import { ErrorState, LoadingBlock } from "@/components/ui/layout";
 import { Dialog, Sheet, useSnackbar } from "@/components/ui/overlay";
 import { Badge, Card, MetaChip } from "@/components/ui/surface";
 import { AppText, ltrIsolate } from "@/components/ui/text";
-import { MuscleHeatmap } from "@/components/workout/MuscleHeatmap";
 import { RestRing } from "@/components/workout/RestRing";
-import { DurationField } from "@/features/workout/DurationField";
-import { buildCompleteWorkoutPayload } from "@/features/workout/completePayload";
-import {
-  MANUAL_DURATION_RANGE_MESSAGE,
-  manualDurationError,
-  type ManualDuration,
-} from "@/features/workout/manualDuration";
+import { ExerciseGuideSheet } from "@/features/workout/ExerciseGuideSheet";
+import { MANUAL_DURATION_RANGE_MESSAGE } from "@/features/workout/manualDuration";
+import { useWorkoutAttempt } from "@/features/workout/useWorkoutAttempt";
+import type { DraftSet } from "@/features/workout/workoutDraft";
 import { useExerciseCatalogueSlice } from "@/hooks/useExerciseArtwork";
 import { useOfflineWorkoutDay } from "@/hooks/useOfflineWorkout";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { useSessionMachine, type SessionSeed } from "@/hooks/useSessionMachine";
 import { ApiError } from "@/services/api/client";
-import { normalizeExerciseDetail } from "@/services/api/exerciseDetail";
-import { completeWorkout, getExerciseDetail } from "@/services/api/endpoints";
-import { OFFLINE_BADGE, OFFLINE_QUEUED_LABEL, OFFLINE_SAVE_MESSAGE } from "@/services/offline/copy";
+import { completeWorkout } from "@/services/api/endpoints";
+import { OFFLINE_QUEUED_LABEL, OFFLINE_SAVE_MESSAGE } from "@/services/offline/copy";
 import { isOnlineNow } from "@/services/offline/network";
 import { enqueueWorkoutSubmission } from "@/services/offline/outbox";
 import type { OfflinePackDocument } from "@/services/offline/pack";
@@ -53,29 +46,20 @@ import { useOrgId } from "@/store/session";
 import { useTheme } from "@/theme";
 import {
   activeSupersetGroups,
-  buildSteps,
-  decodeDone,
-  encodeDone,
-  firstStepIndexOf,
+  createSession,
+  durationTargetForSet,
   formatRest,
+  stepKey,
   supersetLetter,
   supersetPositionOf,
   toPersianDigits,
   type FlowExercise,
-  type FlowStep,
 } from "@bashgino/domain";
-import type { CompleteWorkoutPayload, TrainingPlanDay as ApiPlanDay } from "@bashgino/types";
-
-/**
- * `start` param (card #47, same wire format as the web): `auto` = first
- * incomplete step, `ex:<index>` = an explicit start-at-exercise that wins even
- * when that exercise is already done. Anything else falls back to `auto`.
- */
-function explicitStartStepIndex(start: string | undefined, steps: FlowStep[]): number | null {
-  const explicit = start ? /^ex:(\d+)$/.exec(start) : null;
-  if (!explicit) return null;
-  return firstStepIndexOf(steps, Number(explicit[1]));
-}
+import type {
+  CompleteWorkoutPayload,
+  TrainingPlanDay as ApiPlanDay,
+  WorkoutDaySession,
+} from "@bashgino/types";
 
 // Persian digits throughout: the header clock sits next to «حرکت ۱ از ۱۲», and a
 // Latin 00:08 between Persian numerals reads as a different, foreign value.
@@ -93,10 +77,17 @@ const formatClock = (seconds: number) => {
  */
 function repsTargetLabel(exercise: {
   durationSeconds: number | null;
+  durationPerSet?: number[] | null;
   repsPerSet?: number[] | null;
   reps: string;
 }): string {
   if (exercise.durationSeconds) {
+    const perSet = (exercise.durationPerSet ?? []).filter(
+      (target) => Number.isInteger(target) && target >= 1 && target <= 3600,
+    );
+    if (perSet.length > 0) {
+      return `${ltrIsolate(perSet.map((target) => toPersianDigits(target)).join(" · "))} ثانیه`;
+    }
     return `${toPersianDigits(exercise.durationSeconds)} ثانیه`;
   }
   const perSet = (exercise.repsPerSet ?? []).filter(
@@ -109,32 +100,21 @@ function repsTargetLabel(exercise: {
 }
 
 /**
- * Persian muscle label for the guide's tag row. The dataset's translation is
- * authoritative; the canonical (English) name is only a fallback for rows that
- * have not been localised yet — same rule as the builder's detail sheet.
- */
-function muscleLabel(muscle: { localized_name_fa?: string | null; canonical_name: string }): string {
-  return muscle.localized_name_fa || muscle.canonical_name;
-}
-
-/**
- * Guided workout.
+ * Guided workout (card #161) — a view over the live workout draft.
  *
- * Three phases, no chrome: work → rest → finish. The stage is artwork first and
- * text second, because a trainee mid-set looks at the picture, not the sentence.
- * Android's back button asks before abandoning a session that already has logged
- * sets.
+ * It seeds the session machine from the saved draft (completed sets, per-set
+ * weight/reps, startedAt), auto-saves every real progress change through the
+ * debounced draft writer, and never finalizes silently: «اتمام تمرین» on the
+ * finish state calls the completion endpoint. Closing (X / Android back)
+ * returns to the day overview with `?date=` — never to /workout and never with
+ * the exit warning; that warning lives on the overview's back-to-«تمرین‌های من»
+ * only (card #163). With zero completed sets the tweak-only draft is discarded
+ * and the attempt stays «در انتظار».
  */
 export default function SessionScreen() {
   const theme = useTheme();
   const orgId = useOrgId();
-  const params = useLocalSearchParams<{
-    dayId: string;
-    date?: string;
-    done?: string;
-    start?: string;
-    sid?: string;
-  }>();
+  const params = useLocalSearchParams<{ dayId: string; date?: string }>();
   const query = useOfflineWorkoutDay(orgId, params.dayId, params.date);
 
   const ids = useMemo(
@@ -142,6 +122,46 @@ export default function SessionScreen() {
     [query.data],
   );
   const catalogue = useExerciseCatalogueSlice(ids);
+
+  const names = useMemo(
+    () => ({ ...(query.pack?.catalogue.names ?? {}), ...(catalogue.data?.names ?? {}) }),
+    [query.pack, catalogue.data],
+  );
+  const images = useMemo(
+    () => ({ ...(query.pack?.catalogue.images ?? {}), ...(catalogue.data?.images ?? {}) }),
+    [query.pack, catalogue.data],
+  );
+
+  const exercises = useMemo<FlowExercise[]>(
+    () =>
+      (query.data?.day.exercises ?? [])
+        .slice()
+        .sort((a, b) => a.order_index - b.order_index)
+        .map((exercise) => ({
+          exerciseId: exercise.exercise,
+          name: names[exercise.exercise] ?? exercise.exercise_name,
+          canonicalName: exercise.exercise_name,
+          frames: images[exercise.exercise] ? [images[exercise.exercise] as string] : [],
+          targetSets: exercise.target_sets,
+          reps: exercise.target_reps,
+          // Pyramid/variable scheme (card #43): the machine seeds each set's
+          // editable target from this list; null = uniform lower bound.
+          repsPerSet: Array.isArray(exercise.target_reps_per_set)
+            ? [...exercise.target_reps_per_set]
+            : null,
+          // Opaque superset id; the runner only compares it with its siblings.
+          supersetGroup: exercise.superset_group ?? null,
+          durationSeconds: exercise.target_duration_seconds ?? null,
+          durationPerSet: Array.isArray(exercise.target_duration_per_set)
+            ? [...exercise.target_duration_per_set]
+            : null,
+          restSeconds: exercise.rest_interval_seconds ?? 0,
+          instructions: exercise.coach_instructions ?? "",
+          weightKg: exercise.target_weight_kg ?? null,
+          previousWeightKg: exercise.previous_actual_weight_kg ?? null,
+        })),
+    [query.data, names, images],
+  );
 
   const waitingForPack = !query.data && !query.isError && !query.packLoaded;
 
@@ -164,25 +184,77 @@ export default function SessionScreen() {
   }
 
   return (
-    <SessionRunner
+    <SessionAttemptGate
       orgId={orgId as string}
       day={query.data.day}
       planName={query.data.plan?.name ?? ""}
-      date={params.date}
-      done={params.done}
-      start={params.start}
-      sid={params.sid}
-      images={{
-        ...(query.pack?.catalogue.images ?? {}),
-        ...(catalogue.data?.images ?? {}),
-      }}
-      names={{
-        ...(query.pack?.catalogue.names ?? {}),
-        ...(catalogue.data?.names ?? {}),
-      }}
+      date={query.data.date ?? params.date ?? ""}
+      serverSession={query.data.session}
+      exercises={exercises}
       pack={query.pack}
       packStale={query.packStale}
       usingPack={query.isOfflineFallback}
+    />
+  );
+}
+
+/**
+ * Resolves the live draft (server copy + AsyncStorage backup) before mounting
+ * the machine, so its first render already sees real draft progress — and when
+ * the draft is gone (completed or discarded) the machine opens on step 1.
+ */
+function SessionAttemptGate({
+  orgId,
+  day,
+  planName,
+  date,
+  serverSession,
+  exercises,
+  pack,
+  packStale,
+  usingPack,
+}: {
+  orgId: string;
+  day: ApiPlanDay;
+  planName: string;
+  date: string;
+  serverSession: WorkoutDaySession | null;
+  exercises: FlowExercise[];
+  pack: OfflinePackDocument | null;
+  packStale: boolean;
+  usingPack: boolean;
+}) {
+  const theme = useTheme();
+  const attempt = useWorkoutAttempt({
+    orgId,
+    dayId: day.id,
+    date,
+    planDayId: day.id,
+    serverSession,
+    ready: true,
+    exercises,
+  });
+
+  if (attempt.hydrating) {
+    return (
+      <View style={{ flex: 1, backgroundColor: theme.colors.bg, justifyContent: "center" }}>
+        <LoadingBlock label="در حال آماده‌سازی جلسه…" />
+      </View>
+    );
+  }
+
+  return (
+    <SessionRunner
+      orgId={orgId}
+      day={day}
+      planName={planName}
+      date={date}
+      exercises={exercises}
+      initialDraft={attempt.draft}
+      attempt={attempt}
+      pack={pack}
+      packStale={packStale}
+      usingPack={usingPack}
     />
   );
 }
@@ -192,11 +264,9 @@ function SessionRunner({
   day,
   planName,
   date,
-  done,
-  start,
-  sid,
-  images,
-  names,
+  exercises,
+  initialDraft,
+  attempt,
   pack,
   packStale,
   usingPack,
@@ -204,12 +274,10 @@ function SessionRunner({
   orgId: string;
   day: ApiPlanDay;
   planName: string;
-  date?: string;
-  done?: string;
-  start?: string;
-  sid?: string;
-  images: Record<string, string>;
-  names: Record<string, string>;
+  date: string;
+  exercises: FlowExercise[];
+  initialDraft: ReturnType<typeof useWorkoutAttempt>["draft"];
+  attempt: ReturnType<typeof useWorkoutAttempt>;
   pack: OfflinePackDocument | null;
   packStale: boolean;
   usingPack: boolean;
@@ -217,81 +285,53 @@ function SessionRunner({
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { show } = useSnackbar();
+  const online = useOnlineStatus();
 
-  const exercises = useMemo<FlowExercise[]>(
-    () =>
-      day.exercises
-        .slice()
-        .sort((a, b) => a.order_index - b.order_index)
-        .map((exercise) => ({
-          exerciseId: exercise.exercise,
-          name: names[exercise.exercise] ?? exercise.exercise_name,
-          canonicalName: exercise.exercise_name,
-          frames: images[exercise.exercise] ? [images[exercise.exercise] as string] : [],
-          targetSets: exercise.target_sets,
-          reps: exercise.target_reps,
-          // Pyramid/variable scheme (card #43): the machine seeds each set's
-          // editable target from this list; null = uniform lower bound.
-          repsPerSet: Array.isArray(exercise.target_reps_per_set)
-            ? [...exercise.target_reps_per_set]
-            : null,
-          // Opaque superset id; the runner only compares it with its siblings.
-          supersetGroup: exercise.superset_group ?? null,
-          durationSeconds: exercise.target_duration_seconds ?? null,
-          restSeconds: exercise.rest_interval_seconds ?? 0,
-          instructions: exercise.coach_instructions ?? "",
-          weightKg: exercise.target_weight_kg ?? null,
-          previousWeightKg: exercise.previous_actual_weight_kg ?? null,
-        })),
-    // The artwork map arrives after the first render; rebuilding the list is
-    // safe because `createSession` only reads it on mount.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [day.id, images, names],
-  );
-
-  const steps = useMemo(() => buildSteps(exercises), [exercises]);
-  // One code path for every entry: the URL seed is decoded against the current
-  // prescription, then handed to the hook where `createSession` + `jumpTo`
-  // apply it once. `start=ex:i` wins over the automatic first-incomplete step.
-  const seed = useMemo<SessionSeed | undefined>(() => {
-    const initialCompleted = decodeDone(done, exercises);
-    const explicitIndex = explicitStartStepIndex(start, steps);
-    if (Object.keys(initialCompleted).length === 0 && explicitIndex === null) {
-      return undefined;
+  // Seed the machine from the saved draft: the confirmed union, per-set weight
+  // and reps, and the draft's startedAt (elapsed time derives from it). With no
+  // explicit target the hook resumes at the first incomplete set — or the
+  // finish phase when every set is already complete.
+  const seed = useMemo<SessionSeed>(() => {
+    const initialCompleted: Record<string, true> = {};
+    const initialWeights: Record<string, number> = {};
+    const initialReps: Record<string, number> = {};
+    if (initialDraft) {
+      for (const set of initialDraft.sets) {
+        const exerciseIndex = exercises.findIndex(
+          (exercise) => exercise.exerciseId === set.exerciseId,
+        );
+        if (exerciseIndex < 0) continue;
+        const exercise = exercises[exerciseIndex];
+        if (!exercise) continue;
+        if (set.setIndex < 1 || set.setIndex > Math.max(1, Math.min(exercise.targetSets || 1, 50))) {
+          continue;
+        }
+        const key = `${exerciseIndex}:${set.setIndex}`;
+        if (set.completed) initialCompleted[key] = true;
+        if (typeof set.weightKg === "number") initialWeights[key] = set.weightKg;
+        if (typeof set.reps === "number") initialReps[key] = set.reps;
+      }
     }
     return {
       initialCompleted,
-      ...(explicitIndex === null ? {} : { initialStepIndex: explicitIndex }),
+      initialWeights,
+      initialReps,
+      startedAt: initialDraft?.startedAt ?? null,
     };
-  }, [done, start, exercises, steps]);
+    // The machine hook reads its seed once on mount; recomputing must not reseed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const machine = useSessionMachine(exercises, seed);
-  const [notes, setNotes] = useState("");
-  /**
-   * Manual duration (card #51): null = let the server derive it from the
-   * timestamps. The field starts empty on purpose — pre-filling it would turn
-   * every stopwatch session into a hand-logged one.
-   */
-  const [durationMinutes, setDurationMinutes] = useState<ManualDuration>(null);
-  const [offlineQueued, setOfflineQueued] = useState(false);
-  /**
-   * Carried `sid` (card #47): one UUID per logical attempt, generated on the
-   * first submit/exit and reused by every retry and offline buffer. A fresh
-   * UUID per mount would look like a second session to the backend.
-   */
-  const sessionUuidRef = useRef<string | null>(sid ?? null);
-
-  useEffect(() => {
-    if (sid) sessionUuidRef.current = sid;
-  }, [sid]);
-
-  const ensureSessionUuid = () => {
-    if (!sessionUuidRef.current) sessionUuidRef.current = randomUUID();
-    return sessionUuidRef.current;
-  };
-  const [exitOpen, setExitOpen] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [offlineQueued, setOfflineQueued] = useState(false);
+
+  // Start the attempt (clock derives from startedAt; nothing is saved yet).
+  useEffect(() => {
+    attempt.begin(initialDraft?.startedAt || undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Superset badges (card #42): same first-appearance order and A/B/C letters
   // as the builder, and the same singleton rule — a group with one row is solo.
@@ -307,38 +347,37 @@ function SessionRunner({
   };
   const currentSuperset = supersetBadgeAt(machine.currentStep?.exerciseIndex);
   const nextSuperset = supersetBadgeAt(machine.nextStep?.exerciseIndex);
+  const currentGroup = machine.currentStep
+    ? exercises[machine.currentStep.exerciseIndex]?.supersetGroup ?? null
+    : null;
+  const currentRounds = currentGroup
+    ? exercises
+        .filter((item) => item.supersetGroup === currentGroup)
+        .reduce((max, item) => Math.max(max, Math.max(1, item.targetSets || 1)), 1)
+    : 1;
 
   const { state, currentExercise } = machine;
   const phase = state.phase;
-  const online = useOnlineStatus();
 
-  /**
-   * Guide detail (card #48): fetched only while the sheet is open, cached for
-   * an hour. The sheet stays usable when the call fails — the prescription and
-   * coach instructions are already in the plan payload.
-   */
-  const guideExerciseId = guideOpen ? currentExercise?.exerciseId ?? null : null;
-  const guideDetail = useQuery({
-    queryKey: ["exercise-detail", guideExerciseId],
-    queryFn: () => getExerciseDetail(guideExerciseId as string),
-    enabled: Boolean(guideExerciseId),
-    staleTime: 60 * 60_000,
-    retry: 1,
-  });
-  const guide = useMemo(
-    () => (guideDetail.data ? normalizeExerciseDetail(guideDetail.data) : null),
-    [guideDetail.data],
-  );
-
-  // Airplane mode: TanStack pauses the request (or it fails with status 0) and
-  // the pack is the only source. Never wait on a figure that cannot arrive.
-  const guideOffline =
-    usingPack &&
-    (!online || (guideDetail.error instanceof ApiError && guideDetail.error.status === 0));
-  const guideImage = currentExercise?.frames?.[0] ?? guide?.mediaUrls[0] ?? null;
-  const guideHasMuscleIds = Boolean(
-    guide && (guide.primaryIds.length > 0 || guide.secondaryIds.length > 0),
-  );
+  // Completion stamps for the draft's completed sets (client-side only; the
+  // API stores is_completed, the timestamp lives in the local backup).
+  const initialStamps = useMemo<Record<string, string>>(() => {
+    const stamps: Record<string, string> = {};
+    if (initialDraft) {
+      for (const set of initialDraft.sets) {
+        if (!set.completed || !set.completedAt) continue;
+        const exerciseIndex = exercises.findIndex(
+          (item) => item.exerciseId === set.exerciseId,
+        );
+        if (exerciseIndex < 0) continue;
+        stamps[`${exerciseIndex}:${set.setIndex}`] = set.completedAt;
+      }
+    }
+    return stamps;
+    // Initial mount only: the draft arrives once, via the gate.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const completedAtRef = useRef<Record<string, string>>(initialStamps);
 
   // Haptic cues on rest countdown finish and tick warnings
   useEffect(() => {
@@ -356,23 +395,91 @@ function SessionRunner({
     machine.confirm();
   };
 
-  const buildPayload = (clientSessionUuid: string): CompleteWorkoutPayload =>
-    buildCompleteWorkoutPayload({
-      clientSessionUuid,
-      planDayId: day.id,
-      startedAt: machine.state.startedAt,
-      completedAt: new Date().toISOString(),
-      durationMinutes,
-      notes,
-      sets: machine.log.map((set) => ({
-        exercise_id: set.exercise_id,
-        set_number: set.set_number,
-        actual_reps: set.actual_reps,
-        actual_weight_kg: set.actual_weight_kg,
-        actual_duration_seconds: set.actual_duration_seconds,
-        is_completed: true,
-      })),
+  // ── Auto-save: only real progress (completed sets, edited weight/reps) ────
+  const defaults = useMemo(() => createSession(exercises), [exercises]);
+  const progressSig = useMemo(
+    () => JSON.stringify({ c: state.completed, r: state.reps, w: state.weights }),
+    [state.completed, state.reps, state.weights],
+  );
+  const lastSavedSigRef = useRef<string | null>(null);
+  const saveDraft = attempt.save;
+  useEffect(() => {
+    if (lastSavedSigRef.current === null) {
+      // First render after seeding is the baseline — never a "change".
+      lastSavedSigRef.current = progressSig;
+      return;
+    }
+    if (lastSavedSigRef.current === progressSig) return;
+    lastSavedSigRef.current = progressSig;
+    const nowIso = new Date().toISOString();
+    const touched: DraftSet[] = [];
+    for (const step of state.steps) {
+      const key = stepKey(step);
+      const exercise = exercises[step.exerciseIndex];
+      if (!exercise) continue;
+      const completed = Boolean(state.completed[key]);
+      const reps = state.reps[key];
+      const weight = state.weights[key];
+      const modified =
+        (reps !== undefined && reps !== defaults.reps[key]) ||
+        (weight !== undefined && weight !== defaults.weights[key]);
+      if (!completed && !modified) continue;
+      if (completed && !completedAtRef.current[key]) completedAtRef.current[key] = nowIso;
+      touched.push({
+        exerciseId: exercise.exerciseId,
+        setIndex: step.setNumber,
+        weightKg: weight ?? null,
+        reps: reps ?? null,
+        completed,
+        completedAt: completed ? (completedAtRef.current[key] ?? null) : null,
+      });
+    }
+    saveDraft({ sets: touched });
+  }, [
+    progressSig,
+    saveDraft,
+    state.completed,
+    state.reps,
+    state.weights,
+    state.steps,
+    exercises,
+    defaults,
+  ]);
+
+  const buildPayload = (): CompleteWorkoutPayload => {
+    const nowIso = new Date().toISOString();
+    const sets = state.steps.map((step) => {
+      const exercise = exercises[step.exerciseIndex];
+      const key = stepKey(step);
+      const completed = Boolean(state.completed[key]);
+      const weight = state.weights[key];
+      return {
+        exercise_id: exercise?.exerciseId ?? "",
+        set_number: step.setNumber,
+        actual_reps: completed && !exercise?.durationSeconds ? state.reps[key] ?? null : null,
+        actual_weight_kg: completed
+          ? weight !== undefined && weight !== null
+            ? weight
+            : exercise?.weightKg ?? null
+          : null,
+        actual_duration_seconds:
+          completed && exercise?.durationSeconds
+            ? durationTargetForSet(exercise.durationSeconds, exercise.durationPerSet, step.setNumber)
+            : null,
+        is_completed: completed,
+      };
     });
+    const durationMinutes = attempt.draft?.optionalManualDurationMin ?? null;
+    return {
+      client_session_uuid: attempt.sessionId,
+      plan_day_id: day.id,
+      started_at: attempt.startedAt || state.startedAt,
+      completed_at: nowIso,
+      ...(durationMinutes !== null ? { duration_minutes: durationMinutes } : {}),
+      client_notes: attempt.draft?.notes || "",
+      sets,
+    };
+  };
 
   /**
    * Option B: buffer the exact payload and say so. The card's bilingual sentence
@@ -381,6 +488,7 @@ function SessionRunner({
   const bufferOffline = (payload: CompleteWorkoutPayload) => {
     void enqueueWorkoutSubmission({ orgId, payload })
       .then(() => {
+        attempt.clearLocal();
         setOfflineQueued(true);
         show(OFFLINE_SAVE_MESSAGE, "error");
       })
@@ -389,11 +497,12 @@ function SessionRunner({
       });
   };
 
-  const save = useMutation({
+  const complete = useMutation({
     mutationFn: (payload: CompleteWorkoutPayload) => completeWorkout(orgId, payload),
     onSuccess: () => {
+      attempt.clearLocal();
       void queryClient.invalidateQueries({ queryKey: qk.sessions(orgId) });
-      void queryClient.invalidateQueries({ queryKey: qk.today(orgId, date ?? "") });
+      void queryClient.invalidateQueries({ queryKey: qk.today(orgId, date) });
       void queryClient.invalidateQueries({ queryKey: qk.schedule(orgId) });
       show("جلسه ثبت شد. کارتونی عالی بود!", "success");
       router.replace("/workout" as never);
@@ -415,51 +524,51 @@ function SessionRunner({
     },
   });
 
-  const submit = () => {
-    const payload = buildPayload(ensureSessionUuid());
+  const finalize = () => {
+    if (complete.isPending || machine.completedCount === 0) return;
+    const payload = buildPayload();
     if (!isOnlineNow()) {
       bufferOffline(payload);
       return;
     }
-    save.mutate(payload);
+    complete.mutate(payload);
   };
 
-  const progressPct = state.steps.length ? (machine.completedCount / state.steps.length) * 100 : 0;
-  /** What "auto" would currently produce, for the field's hint only. */
-  const autoMinutes =
-    machine.elapsedSeconds >= 60 ? Math.round(machine.elapsedSeconds / 60) : null;
-  const durationInvalid = manualDurationError(durationMinutes) !== null;
-
-  /**
-   * Leave the runner for the checklist without submitting (card #47). The
-   * confirmed union and the same sid travel in the URL, so opening the day
-   * again resumes at the first incomplete set within the same logical attempt.
-   */
-  const exitToChecklist = () => {
-    const doneParam = encodeDone(machine.state.completed);
-    const sidParam = ensureSessionUuid();
-    const queryString = [
-      date ? `date=${encodeURIComponent(date)}` : "",
-      doneParam ? `done=${encodeURIComponent(doneParam)}` : "",
-      `sid=${encodeURIComponent(sidParam)}`,
-    ]
-      .filter(Boolean)
-      .join("&");
-    router.replace(`/workout/${day.id}?${queryString}` as never);
+  // ── Exit rules ────────────────────────────────────────────────────────────
+  const exitToOverview = () => {
+    void attempt.flush().then(() => {
+      router.replace(`/workout/${day.id}?date=${encodeURIComponent(date)}` as never);
+    });
   };
 
+  const exitImmediately = () => {
+    void (async () => {
+      // Zero completed sets: no warning; a tweak-only draft is discarded so the
+      // attempt returns to «در انتظار».
+      if (attempt.status === "in_progress") {
+        await attempt.discard();
+      }
+      router.replace(`/workout/${day.id}?date=${encodeURIComponent(date)}` as never);
+    })();
+  };
+
+  // X (and Android hardware back) always lands on the day overview — never on
+  // /workout, and never with the «تمرین هنوز تمام نشده است» warning. That
+  // warning belongs to the overview's own back-to-«تمرین‌های من» only.
   const requestExit = () => {
-    // A buffered session is already safe; do not offer to "save" it twice.
     if (offlineQueued) {
-      router.replace("/workout" as never);
+      // The buffered session is already safe; just go back to the overview.
+      router.replace(`/workout/${day.id}?date=${encodeURIComponent(date)}` as never);
       return;
     }
-    if (machine.completedCount > 0) setExitOpen(true);
-    else router.back();
+    if (attempt.status === "completed" || machine.completedCount > 0) {
+      exitToOverview();
+      return;
+    }
+    exitImmediately();
   };
 
-  // Android's back gesture is an exit too: route it through the same checkpoint
-  // instead of popping the screen and dropping the carried union (card #47).
+  // Android's back gesture is an exit too: route it through the same checkpoint.
   const requestExitRef = useRef(requestExit);
   useEffect(() => {
     requestExitRef.current = requestExit;
@@ -471,6 +580,10 @@ function SessionRunner({
     });
     return () => subscription.remove();
   }, []);
+
+  const progressPct = state.steps.length
+    ? (machine.completedCount / state.steps.length) * 100
+    : 0;
 
   return (
     <View
@@ -491,16 +604,18 @@ function SessionRunner({
           paddingVertical: 6,
         }}
       >
-        <IconButton icon={X} label="بستن جلسه" onPress={requestExit} />
+        <IconButton icon={X} label="بستن و خروج از تمرین" onPress={requestExit} />
         <View style={{ flex: 1, alignItems: "center" }}>
           <AppText variant="caption" weight="semibold">
             {phase === "rest"
               ? "استراحت"
               : phase === "finish"
                 ? "پایان جلسه"
-                : `حرکت ${toPersianDigits(Math.min(state.stepIndex + 1, state.steps.length))} از ${toPersianDigits(
-                    state.steps.length,
-                  )}`}
+                : currentSuperset && machine.currentStep
+                  ? `${currentSuperset.label} · ${currentSuperset.letter} · ${toPersianDigits(machine.currentStep.setNumber)}/${toPersianDigits(currentRounds)}`
+                  : `حرکت ${toPersianDigits(Math.min(state.stepIndex + 1, state.steps.length))} از ${toPersianDigits(
+                      state.steps.length,
+                    )}`}
           </AppText>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
             <Clock size={11} color={theme.colors.textMuted} strokeWidth={2} />
@@ -517,8 +632,33 @@ function SessionRunner({
         </View>
       </View>
 
-      <View style={{ paddingHorizontal: theme.spacing.lg }}>
-        <ProgressBar value={progressPct} />
+      {/* Segmented exercise progress: green = complete, crimson = current */}
+      <View style={{ paddingHorizontal: theme.spacing.lg, flexDirection: "row", gap: 6 }}>
+        {exercises.map((exercise, exIndex) => {
+          const stepsOfExercise = state.steps.filter((step) => step.exerciseIndex === exIndex);
+          const allDone =
+            stepsOfExercise.length > 0 &&
+            stepsOfExercise.every((step) => state.completed[stepKey(step)]);
+          const active =
+            phase !== "finish" && state.steps[state.stepIndex]?.exerciseIndex === exIndex;
+          return (
+            <View
+              key={`${exercise.exerciseId}-${exIndex}`}
+              accessibilityRole="progressbar"
+              accessibilityValue={{ min: 0, max: 100, now: Math.round(progressPct) }}
+              style={{
+                flex: 1,
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: allDone
+                  ? theme.colors.success
+                  : active
+                    ? theme.colors.primary
+                    : theme.colors.surfaceSubtle,
+              }}
+            />
+          );
+        })}
       </View>
 
       <View style={{ paddingHorizontal: theme.spacing.lg, paddingTop: theme.spacing.sm }}>
@@ -546,38 +686,12 @@ function SessionRunner({
             >
               <Check size={28} color={theme.colors.success} strokeWidth={2.5} />
             </View>
-            <AppText variant="title">جلسه تمام شد</AppText>
+            <AppText variant="title">تمام ست‌های جلسه ثبت شد</AppText>
             <AppText variant="caption" tone="secondary" center>
               {toPersianDigits(machine.completedCount)} از {toPersianDigits(state.steps.length)} ست ثبت شد ·
               زمان {formatClock(machine.elapsedSeconds)}
             </AppText>
           </Card>
-
-          {machine.completedCount === 0 ? (
-            <Card style={{ gap: 4 }}>
-              <AppText variant="caption" tone="warning">
-                هیچ ستی ثبت نشده است؛ با ثبت، جلسه خالی در تاریخچه ساخته نمی‌شود.
-              </AppText>
-            </Card>
-          ) : null}
-
-          {/* Manual duration (card #51): optional, empty means "derive". */}
-          <Card style={{ gap: 10 }}>
-            <DurationField
-              value={durationMinutes}
-              onChange={setDurationMinutes}
-              autoMinutes={autoMinutes}
-            />
-          </Card>
-
-          <Input
-            label="یادداشت جلسه (اختیاری)"
-            placeholder="مثلاً: وزنه‌ها سبک بود، ست آخر سنگین‌تر"
-            value={notes}
-            onChangeText={setNotes}
-            multiline
-            numberOfLines={3}
-          />
 
           {offlineQueued ? (
             <Card style={{ gap: 8 }}>
@@ -597,25 +711,41 @@ function SessionRunner({
               >
                 {OFFLINE_SAVE_MESSAGE.split("\n")[1]}
               </AppText>
+              <Button
+                label="بازگشت"
+                variant="secondary"
+                onPress={() => router.replace("/workout" as never)}
+              />
             </Card>
-          ) : null}
-
-          <Button
-            label={offlineQueued ? OFFLINE_QUEUED_LABEL : "ثبت و پایان"}
-            size="lg"
-            loading={save.isPending}
-            disabled={machine.completedCount === 0 || offlineQueued || durationInvalid}
-            onPress={submit}
-          />
-          {offlineQueued ? (
-            <Button
-              label="بازگشت"
-              variant="secondary"
-              onPress={() => router.replace("/workout" as never)}
-            />
           ) : (
-            <Button label="بازگشت بدون ثبت" variant="secondary" onPress={requestExit} />
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="اتمام تمرین"
+                disabled={complete.isPending}
+                onPress={finalize}
+                style={{
+                  minHeight: 52,
+                  borderRadius: theme.radius.lg,
+                  backgroundColor: theme.colors.success,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexDirection: "row",
+                  gap: 8,
+                  opacity: complete.isPending ? 0.6 : 1,
+                }}
+              >
+                <Check size={18} color={theme.colors.onPrimary} strokeWidth={2.6} />
+                <AppText variant="body" weight="extrabold" style={{ color: theme.colors.onPrimary }}>
+                  {complete.isPending ? "در حال ثبت…" : "اتمام تمرین"}
+                </AppText>
+              </Pressable>
+              <AppText variant="caption" tone="muted" center>
+                تا وقتی «اتمام تمرین» را نزنید، این جلسه فقط به‌صورت «در جریان» ذخیره می‌شود.
+              </AppText>
+            </>
           )}
+          <Button label="بازگشت به نمای تمرین" variant="secondary" onPress={exitToOverview} />
         </ScrollView>
       ) : phase === "rest" ? (
         <View style={{ flex: 1, padding: theme.spacing.lg, gap: theme.spacing.lg, alignItems: "center", justifyContent: "center" }}>
@@ -692,13 +822,22 @@ function SessionRunner({
                       tone="primary"
                       icon={<Link2 size={11} color={theme.colors.brandInk} strokeWidth={2.2} />}
                     />
-                    {state.restSkipped ? (
-                      <Badge label="بدون استراحت · ادامه سوپرست" tone="info" />
+                    {state.restSkipped && nextSuperset ? (
+                      <Badge
+                        label={`${nextSuperset.label} · ${nextSuperset.letter}`}
+                        tone="info"
+                        icon={<Link2 size={10} color={theme.colors.info} strokeWidth={2.2} />}
+                      />
                     ) : null}
                   </View>
                 ) : null}
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                   <MetaChip label={`ست ${toPersianDigits(machine.currentStep?.setNumber ?? 1)} از ${toPersianDigits(currentExercise.targetSets)}`} />
+                  {currentSuperset ? (
+                    <MetaChip
+                      label={`دور ${toPersianDigits(machine.currentStep?.setNumber ?? 1)} از ${toPersianDigits(currentRounds)}`}
+                    />
+                  ) : null}
                   <MetaChip label={repsTargetLabel(currentExercise)} />
                   {currentExercise.weightKg ? (
                     <MetaChip label={`${toPersianDigits(currentExercise.weightKg)} کیلوگرم`} />
@@ -862,113 +1001,14 @@ function SessionRunner({
         </View>
       </Sheet>
 
-      <Dialog
-        visible={exitOpen}
-        title="خروج از جلسه؟"
-        message="ست‌های تأییدشده برای این جلسه در فهرست حفظ می‌شوند؛ ثبت نهایی هنوز انجام نشده است."
-        confirmLabel="خروج به فهرست"
-        cancelLabel="ادامه تمرین"
-        onCancel={() => setExitOpen(false)}
-        onConfirm={() => {
-          setExitOpen(false);
-          exitToChecklist();
-        }}
-      />
-
       {/* Mid-workout Exercise Guide Sheet */}
-      <Sheet
+      <ExerciseGuideSheet
         visible={guideOpen}
         onClose={() => setGuideOpen(false)}
-        title={currentExercise?.name ?? "راهنمای حرکت"}
-        description={currentExercise?.canonicalName ?? undefined}
-      >
-        <View style={{ gap: theme.spacing.md, alignItems: "center" }}>
-          {guideDetail.isLoading && !guideOffline ? (
-            <LoadingBlock label="در حال دریافت جزئیات حرکت…" />
-          ) : null}
-          {guideDetail.isError && !guideOffline ? (
-            <AppText variant="caption" tone="muted" center>
-              جزئیات کامل در دسترس نیست؛ تمرین را ادامه دهید.
-            </AppText>
-          ) : null}
-          {guideImage ? (
-            <Image
-              source={{ uri: guideImage }}
-              style={{
-                width: "100%",
-                height: 180,
-                borderRadius: theme.radius.md,
-                backgroundColor: theme.colors.surfaceSubtle,
-              }}
-              contentFit="contain"
-            />
-          ) : null}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, width: "100%" }}>
-            {currentExercise?.targetSets ? (
-              <MetaChip label={`${toPersianDigits(currentExercise.targetSets)} ست`} />
-            ) : null}
-            {currentExercise?.reps ? (
-              <MetaChip label={repsTargetLabel(currentExercise)} />
-            ) : null}
-            {currentExercise?.restSeconds ? (
-              <MetaChip label={`استراحت ${formatRest(currentExercise.restSeconds)}`} />
-            ) : null}
-          </View>
-
-          {/* Muscle tags — the figure below paints the same primary-wins set. */}
-          {guide && (guide.primaryMuscles.length > 0 || guide.secondaryMuscles.length > 0) ? (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, width: "100%" }}>
-              {guide.primaryMuscles.map((muscle) => (
-                <Badge
-                  key={`primary-${muscle.id}`}
-                  label={`عضله اصلی: ${muscleLabel(muscle)}`}
-                  tone="primary"
-                />
-              ))}
-              {guide.secondaryMuscles.map((muscle) => (
-                <Badge
-                  key={`secondary-${muscle.id}`}
-                  label={`عضله کمکی: ${muscleLabel(muscle)}`}
-                  tone="neutral"
-                />
-              ))}
-            </View>
-          ) : null}
-
-          {/* Path-free for custom exercises (no heatmap ids) and offline. */}
-          {guideOpen && guide && guideHasMuscleIds && !guideOffline ? (
-            <MuscleHeatmap primaryIds={guide.primaryIds} secondaryIds={guide.secondaryIds} />
-          ) : null}
-
-          {guideOffline ? (
-            <View
-              style={{
-                width: "100%",
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-              }}
-            >
-              <Badge label={OFFLINE_BADGE} tone="warning" />
-              <AppText variant="caption" tone="muted" style={{ flex: 1 }}>
-                جزئیات عضلانی در حالت آفلاین در دسترس نیست؛ تمرین را ادامه دهید.
-              </AppText>
-            </View>
-          ) : null}
-
-          {currentExercise?.instructions ? (
-            <Card style={{ width: "100%", gap: 6 }}>
-              <AppText variant="caption" weight="bold" tone="brand">
-                توصیه‌های مربی:
-              </AppText>
-              <AppText variant="caption" tone="secondary">
-                {currentExercise.instructions}
-              </AppText>
-            </Card>
-          ) : null}
-          <Button label="متوجه شدم" fullWidth onPress={() => setGuideOpen(false)} />
-        </View>
-      </Sheet>
+        exercise={currentExercise}
+        usingPack={usingPack}
+        online={online}
+      />
 
       {planName ? (
         <View style={{ paddingHorizontal: theme.spacing.lg, paddingBottom: 2 }}>
@@ -1004,6 +1044,7 @@ function ExerciseStage({
 }) {
   const theme = useTheme();
   const [imageFailed, setImageFailed] = useState(false);
+  const resolved = Boolean(image) && !imageFailed;
   return (
     <Pressable
       testID="exercise-stage"
@@ -1023,7 +1064,7 @@ function ExerciseStage({
         justifyContent: "center",
       }}
     >
-      {image && !imageFailed ? (
+      {resolved ? (
         <Image
           source={{ uri: image }}
           style={{ width: "100%", height: "100%" }}

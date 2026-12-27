@@ -89,7 +89,7 @@ export default function AppLayout() {
         name="workout/index"
         options={{
           href: isTrainee ? undefined : null,
-          title: label("تمرین‌ها"),
+          title: label("تمرین"),
           tabBarIcon: ({ color, size }) => <Dumbbell size={size - 2} color={color} strokeWidth={2} />,
         }}
       />

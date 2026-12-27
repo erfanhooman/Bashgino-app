@@ -10,6 +10,10 @@ import { ErrorState, SkeletonCard } from "@/components/ui/layout";
 import { Sheet, useSnackbar } from "@/components/ui/overlay";
 import { Avatar, Badge, Card, Divider, EmptyState, MetaChip, SectionHeader } from "@/components/ui/surface";
 import { AppText } from "@/components/ui/text";
+import ActivePlanConflictSheet, {
+  conflictListFromError,
+  type ActivePlanConflict,
+} from "@/features/training/ActivePlanConflictSheet";
 import { useClients } from "@/hooks/queries";
 import * as api from "@/services/api/endpoints";
 import { qk, queryClient } from "@/services/query";
@@ -66,6 +70,7 @@ export default function TrainingTemplateScreen() {
   const params = useLocalSearchParams<{ id: string }>();
   const [assignOpen, setAssignOpen] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
+  const [activeConflicts, setActiveConflicts] = useState<ActivePlanConflict[]>([]);
 
   const query = useQuery<TemplateDetail>({
     queryKey: qk.planTemplate(orgId, params.id),
@@ -80,18 +85,28 @@ export default function TrainingTemplateScreen() {
   );
 
   const assign = useMutation({
-    mutationFn: () =>
+    mutationFn: (variables: { confirmSupersede?: boolean } = {}) =>
       api.setPlanTemplateAssignments(orgId as string, params.id, {
         client_profile_ids: selected,
         sync_content: true,
+        ...(variables.confirmSupersede ? { confirm_supersede: true } : {}),
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: qk.planTemplate(orgId, params.id) });
       void queryClient.invalidateQueries({ queryKey: qk.planTemplates(orgId) });
+      void queryClient.invalidateQueries({ queryKey: qk.clients(orgId) });
       setAssignOpen(false);
+      setActiveConflicts([]);
       show("تخصیص ذخیره شد.", "success");
     },
-    onError: (error) => show(error instanceof Error ? error.message : "تخصیص انجام نشد.", "error"),
+    onError: (error) => {
+      const conflicts = conflictListFromError(error);
+      if ((error as { code?: string })?.code === "ACTIVE_PLAN_EXISTS" && conflicts.length > 0) {
+        setActiveConflicts(conflicts);
+        return;
+      }
+      show(error instanceof Error ? error.message : "تخصیص انجام نشد.", "error");
+    },
   });
 
   if (query.isLoading) {
@@ -223,7 +238,7 @@ export default function TrainingTemplateScreen() {
         footer={
           <Button
             label="ذخیره تخصیص"
-            onPress={() => assign.mutate()}
+            onPress={() => assign.mutate({})}
             loading={assign.isPending}
             fullWidth
           />
@@ -265,12 +280,25 @@ export default function TrainingTemplateScreen() {
                       </AppText>
                       {checked ? <Check size={18} color={theme.colors.brandInk} strokeWidth={2.5} /> : null}
                     </View>
+                    {client.active_plan ? (
+                      <AppText variant="caption" style={{ color: theme.colors.warning }} numberOfLines={1}>
+                        برنامه فعال: {client.active_plan.name}
+                      </AppText>
+                    ) : null}
                   </Card>
                 );
               })}
           </View>
         )}
       </Sheet>
+
+      <ActivePlanConflictSheet
+        visible={activeConflicts.length > 0}
+        conflicts={activeConflicts}
+        busy={assign.isPending}
+        onConfirm={() => assign.mutate({ confirmSupersede: true })}
+        onClose={() => setActiveConflicts([])}
+      />
     </AppScreen>
   );
 }

@@ -33,9 +33,11 @@ import type {
   OrgCoach,
   Organization,
   PersonalRecord,
+  PlanAdherence,
   PlanTemplate,
   ProgressPhoto,
   SupportTicketDetail,
+  TrainingPlanDay,
   SupportTicketSummary,
   TodayWorkout,
   TrainingPlan,
@@ -43,6 +45,8 @@ import type {
   UpdateWorkoutSessionPayload,
   User,
   WorkoutDayDetail,
+  WorkoutDaySession,
+  WorkoutDraftPayload,
   WorkoutSchedule,
   WorkoutSessionSummary,
 } from "@bashgino/types";
@@ -333,7 +337,7 @@ export function deletePlanTemplate(orgId: string, templateId: string): Promise<v
 export function setPlanTemplateAssignments(
   orgId: string,
   templateId: string,
-  payload: { client_profile_ids: string[]; sync_content?: boolean },
+  payload: { client_profile_ids: string[]; sync_content?: boolean; confirm_supersede?: boolean },
 ) {
   return apiRequest(`${V1}/plan-templates/${templateId}/assignments/`, {
     method: "PUT",
@@ -355,6 +359,54 @@ export function getWorkoutSchedule(orgId: string, params: { from?: string; days?
   if (params.days) query.set("days", String(params.days));
   const suffix = query.toString() ? `?${query.toString()}` : "";
   return apiRequest<WorkoutSchedule>(`${V1}/training-plans/schedule/${suffix}`, { orgId });
+}
+
+export interface PlanRevisionRecord {
+  id: string;
+  revision_number: number;
+  created_at?: string;
+  created_by_name?: string;
+  snapshot?: {
+    name?: string;
+    goal?: string | null;
+    start_date?: string | null;
+    end_date?: string | null;
+    days?: TrainingPlanDay[];
+  };
+}
+
+/** History of a plan copy: the live state + every stored snapshot. */
+export function getTrainingPlanRevisions(
+  orgId: string,
+  planId: string,
+): Promise<{ current: { revision_number: number; status: string }; revisions: PlanRevisionRecord[] }> {
+  return apiRequest(`${V1}/training-plans/${planId}/revisions/`, { orgId });
+}
+
+/** Bring an old snapshot back as the plan content (and optionally activate it). */
+export function restoreTrainingPlanRevision(
+  orgId: string,
+  planId: string,
+  revisionNumber: number,
+  payload: { activate?: boolean; confirm_supersede?: boolean } = {},
+): Promise<TrainingPlan> {
+  return apiRequest(`${V1}/training-plans/${planId}/revisions/${revisionNumber}/restore/`, {
+    method: "POST",
+    orgId,
+    body: payload,
+  });
+}
+
+/** Trailing-window schedule adherence for the active plan (dated plans only). */
+export function getPlanAdherence(
+  orgId: string,
+  params: { days?: number; clientId?: string } = {},
+): Promise<PlanAdherence> {
+  const query = new URLSearchParams();
+  if (params.days) query.set("days", String(params.days));
+  if (params.clientId) query.set("client_id", params.clientId);
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return apiRequest<PlanAdherence>(`${V1}/training-plans/adherence/${suffix}`, { orgId });
 }
 
 export function getWorkoutDay(orgId: string, dayId: string, date?: string): Promise<WorkoutDayDetail> {
@@ -401,6 +453,30 @@ export function completeWorkout(orgId: string, payload: CompleteWorkoutPayload):
     orgId,
     body: payload,
   });
+}
+
+/**
+ * Auto-save the live draft of a workout in progress (card #161). Upsert keyed
+ * by `client_session_uuid`; the draft never counts as history until
+ * `completeWorkout` promotes the same attempt id.
+ */
+export function saveWorkoutDraft(
+  orgId: string,
+  payload: WorkoutDraftPayload,
+): Promise<{ session: WorkoutDaySession }> {
+  return apiRequest<{ session: WorkoutDaySession }>(`${V1}/workout-sessions/draft/`, {
+    method: "PUT",
+    orgId,
+    body: payload,
+  });
+}
+
+/** Discard an in-progress draft (zero-set exit → status back to pending). */
+export function discardWorkoutDraft(orgId: string, clientSessionUuid: string): Promise<void> {
+  return apiRequest<void>(
+    `${V1}/workout-sessions/draft/?client_session_uuid=${encodeURIComponent(clientSessionUuid)}`,
+    { method: "DELETE", orgId },
+  );
 }
 
 /**
@@ -571,11 +647,16 @@ export function instantiateTemplate(
   templateId: string,
   clientProfileId: string,
   name?: string,
+  confirmSupersede?: boolean,
 ): Promise<TrainingPlan> {
   return apiRequest<TrainingPlan>(`${V1}/plan-templates/${templateId}/instantiate/`, {
     method: "POST",
     orgId,
-    body: { client_profile: clientProfileId, ...(name ? { name } : {}) },
+    body: {
+      client_profile: clientProfileId,
+      ...(name ? { name } : {}),
+      ...(confirmSupersede ? { confirm_supersede: true } : {}),
+    },
   });
 }
 

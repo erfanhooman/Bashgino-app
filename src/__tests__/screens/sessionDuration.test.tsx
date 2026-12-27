@@ -1,12 +1,10 @@
 /**
- * Card #51 (mobile) — the finish card's manual duration.
+ * Card #51 / #161 (mobile) — the optional manual duration on the overview.
  *
- * The trainee can type a length on the finish card; it must reach
- * `complete/` as `duration_minutes`, and an empty field must send nothing at
- * all (the server derives from the timestamps). `0` is a 400 on the API, so the
- * screen blocks it instead of trusting the server to reject it. Offline, the
- * same value has to survive the outbox sanitizer (covered end-to-end here and
- * by the round-trip test in services/offlineOutbox.test.ts).
+ * The trainee can type a length on the day overview; it rides the draft and
+ * reaches `complete/` as `duration_minutes`. Empty sends nothing at all (the
+ * server derives from timestamps). `0` is a 400 on the API, so the screen
+ * blocks it. Offline, the same value survives the outbox sanitizer.
  */
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
@@ -14,11 +12,10 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react-nativ
 import type { ReactNode } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
-import SessionScreen from "@/app/session/[dayId]";
+import WorkoutDayScreen from "@/app/workout/[dayId]";
 import { SnackbarProvider } from "@/components/ui/overlay";
 import { useExerciseCatalogueSlice } from "@/hooks/useExerciseArtwork";
 import { useWorkoutDay } from "@/hooks/queries";
-import { useSessionMachine } from "@/hooks/useSessionMachine";
 import { ApiError } from "@/services/api/client";
 import { completeWorkout } from "@/services/api/endpoints";
 import { isOnlineNow } from "@/services/offline/network";
@@ -45,9 +42,11 @@ jest.mock("@/hooks/useExerciseArtwork", () => ({
   useExerciseCatalogueSlice: jest.fn(),
 }));
 
-jest.mock("@/hooks/useSessionMachine", () => ({ useSessionMachine: jest.fn() }));
-
-jest.mock("@/services/api/endpoints", () => ({ completeWorkout: jest.fn() }));
+jest.mock("@/services/api/endpoints", () => ({
+  completeWorkout: jest.fn(),
+  saveWorkoutDraft: jest.fn(),
+  discardWorkoutDraft: jest.fn(),
+}));
 
 jest.mock("@/services/offline/network", () => ({ isOnlineNow: jest.fn() }));
 
@@ -61,7 +60,6 @@ const day = {
   description: null,
   order_index: 1,
   weekday: 0,
-  scheduled_date: null,
   exercises: [
     {
       id: "row-1",
@@ -102,62 +100,6 @@ const metrics = {
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
 };
 
-function finishedMachine() {
-  const step = { exerciseIndex: 0, setNumber: 1 };
-  return {
-    state: {
-      steps: [step],
-      stepIndex: 0,
-      phase: "finish",
-      completed: { "0:1": true },
-      reps: {},
-      weights: {},
-      restRemaining: 0,
-      restTotal: 0,
-      workRemaining: 0,
-      running: false,
-      restSkipped: false,
-      startedAt: "2026-11-26T10:00:00.000Z",
-    },
-    exercises: [],
-    currentStep: step,
-    currentExercise: null,
-    nextStep: null,
-    nextExercise: null,
-    isTimed: false,
-    currentReps: 10,
-    currentWeight: 40,
-    completedCount: 1,
-    progress: 100,
-    // Ten minutes on the stopwatch: the field's "auto" hint reads ۱۰.
-    elapsedSeconds: 600,
-    isCurrentCompleted: true,
-    log: [
-      {
-        exercise_id: "ex-1",
-        set_number: 1,
-        actual_reps: 10,
-        actual_weight_kg: 42.5,
-        actual_duration_seconds: null,
-        is_completed: true,
-      },
-    ],
-    confirm: jest.fn(),
-    skipSet: jest.fn(),
-    previous: jest.fn(),
-    skipRest: jest.fn(),
-    addRest: jest.fn(),
-    adjustReps: jest.fn(),
-    adjustWeight: jest.fn(),
-    setWeight: jest.fn(),
-    toggleTimer: jest.fn(),
-    resetTimer: jest.fn(),
-    finish: jest.fn(),
-    jumpToStep: jest.fn(),
-    jumpToExercise: jest.fn(),
-  };
-}
-
 let queryClient: QueryClient;
 
 function Providers({ children }: { children: ReactNode }) {
@@ -169,6 +111,33 @@ function Providers({ children }: { children: ReactNode }) {
         </SnackbarProvider>
       </ThemeProvider>
     </SafeAreaProvider>
+  );
+}
+
+/** A live draft whose single set is already completed (all sets done). */
+async function seedCompletedDraft() {
+  await AsyncStorage.setItem(
+    "bashgino_workout_draft:day-1:",
+    JSON.stringify({
+      sessionId: "sid-duration",
+      dayId: "day-1",
+      date: "",
+      status: "in_progress",
+      startedAt: "2026-12-17T09:00:00.000Z",
+      lastUpdatedAt: "2026-12-17T09:10:00.000Z",
+      optionalManualDurationMin: null,
+      notes: "",
+      sets: [
+        {
+          exerciseId: "ex-1",
+          setIndex: 1,
+          weightKg: 40,
+          reps: 10,
+          completed: true,
+          completedAt: "2026-12-17T09:05:00.000Z",
+        },
+      ],
+    }),
   );
 }
 
@@ -188,9 +157,6 @@ beforeEach(async () => {
     isRefetching: false,
     refetch: jest.fn(),
   } as unknown as ReturnType<typeof useWorkoutDay>);
-  jest.mocked(useSessionMachine).mockReturnValue(
-    finishedMachine() as unknown as ReturnType<typeof useSessionMachine>,
-  );
   jest.mocked(useExerciseCatalogueSlice).mockReturnValue({
     data: { names: { "ex-1": "پرس سینه هالتر" }, images: {} },
     isLoading: false,
@@ -204,13 +170,14 @@ afterEach(() => {
   onlineManager.setOnline(true);
 });
 
-async function renderFinish() {
+async function renderOverview() {
   await render(
     <Providers>
-      <SessionScreen />
+      <WorkoutDayScreen />
     </Providers>,
   );
-  return screen.findByTestId("duration-minutes-input");
+  expect(await screen.findByText("روز سینه")).toBeTruthy();
+  return screen.getByTestId("overview-duration-minutes");
 }
 
 function lastPayload(): CompleteWorkoutPayload {
@@ -219,54 +186,57 @@ function lastPayload(): CompleteWorkoutPayload {
   return call[1];
 }
 
-describe("card #51 · finish card duration", () => {
-  it("shows an auto hint and sends nothing when the field is left empty", async () => {
+describe("card #51 · overview manual duration", () => {
+  it("sends nothing extra when the field is left empty", async () => {
     mockedComplete.mockResolvedValue({} as never);
-    const input = await renderFinish();
+    await seedCompletedDraft();
+    const input = await renderOverview();
 
-    // Empty = derive: the hint quotes what the stopwatch would produce.
-    expect(screen.getByText(/خودکار: حدود ۱۰ دقیقه/)).toBeTruthy();
-
-    await fireEvent.press(screen.getByText("ثبت و پایان"));
+    await fireEvent.press(screen.getByRole("button", { name: "اتمام تمرین" }));
 
     await waitFor(() => expect(mockedComplete).toHaveBeenCalledTimes(1));
     const payload = lastPayload();
     expect(payload).not.toHaveProperty("duration_minutes");
+    expect(payload.client_session_uuid).toBe("sid-duration");
     expect(input.props.value).toBe("");
   });
 
   it("posts the typed minutes as duration_minutes", async () => {
     mockedComplete.mockResolvedValue({} as never);
-    const input = await renderFinish();
+    await seedCompletedDraft();
+    const input = await renderOverview();
 
     await fireEvent.changeText(input, "۴۵");
-    await fireEvent.press(screen.getByText("ثبت و پایان"));
+    await fireEvent.press(screen.getByRole("button", { name: "اتمام تمرین" }));
 
     await waitFor(() => expect(mockedComplete).toHaveBeenCalledTimes(1));
     expect(lastPayload().duration_minutes).toBe(45);
   });
 
   it("blocks a 0 (a 400 on the API) and never sends it", async () => {
-    const input = await renderFinish();
+    await seedCompletedDraft();
+    const input = await renderOverview();
 
     await fireEvent.changeText(input, "0");
 
     expect(await screen.findByText(/مدت باید بین ۱ تا ۱۴۴۰ دقیقه باشد/)).toBeTruthy();
-    await fireEvent.press(screen.getByText("ثبت و پایان"));
+    await fireEvent.press(screen.getByRole("button", { name: "اتمام تمرین" }));
     expect(mockedComplete).not.toHaveBeenCalled();
   });
 
   it("stocks the offline outbox with the typed duration", async () => {
     mockedOnline.mockReturnValue(false);
     onlineManager.setOnline(false);
-    const input = await renderFinish();
+    await seedCompletedDraft();
+    const input = await renderOverview();
 
     await fireEvent.changeText(input, "40");
-    await fireEvent.press(screen.getByText("ثبت و پایان"));
+    await fireEvent.press(screen.getByRole("button", { name: "اتمام تمرین" }));
 
     await waitFor(async () => {
       const [entry] = await readWorkoutOutbox();
       expect(entry?.payload.duration_minutes).toBe(40);
+      expect(entry?.clientSessionUuid).toBe("sid-duration");
     });
     expect(mockedComplete).not.toHaveBeenCalled();
   });
@@ -279,10 +249,11 @@ describe("card #51 · finish card duration", () => {
         "INVALID_FIELD",
       ),
     );
-    const input = await renderFinish();
+    await seedCompletedDraft();
+    const input = await renderOverview();
 
     await fireEvent.changeText(input, "45");
-    await fireEvent.press(screen.getByText("ثبت و پایان"));
+    await fireEvent.press(screen.getByRole("button", { name: "اتمام تمرین" }));
 
     expect(await screen.findByText("مدت باید بین ۱ تا ۱۴۴۰ دقیقه باشد.")).toBeTruthy();
     expect(screen.queryByText(/The workout duration must be/)).toBeNull();

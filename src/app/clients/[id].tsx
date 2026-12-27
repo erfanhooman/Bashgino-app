@@ -1,19 +1,22 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { router, useLocalSearchParams } from "expo-router";
 import {
+  AlertTriangle,
   Archive,
-  CalendarRange,
+  CheckCircle2,
   ChevronLeft,
   Dumbbell,
+  History,
   MessageSquare,
   Phone,
+  Plus,
   Ruler,
   TrendingUp,
   UserCog,
   Utensils,
 } from "lucide-react-native";
 import { useState } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 
 import { AppScreen } from "@/components/AppScreen";
 import { Button } from "@/components/ui/button";
@@ -24,14 +27,24 @@ import { Avatar, Badge, Card, Divider, EmptyState, MetaChip, SectionHeader } fro
 import { SegmentedTabs, UnderlineTabs } from "@/components/ui/tabs";
 import { AppText, ltrIsolate } from "@/components/ui/text";
 import { ActivityBadge, lastWorkoutLine } from "@/features/clients/activity";
+import AssignPlanSheet from "@/features/clients/AssignPlanSheet";
+import PlanVersionSheet from "@/features/clients/PlanVersionSheet";
 import { SessionTimeline } from "@/features/clients/SessionTimeline";
 import { useClientDetail, useOrgCoaches, useTrainingPlans } from "@/hooks/queries";
 import * as api from "@/services/api/endpoints";
 import { invalidateCoachActivity, qk, queryClient } from "@/services/query";
 import { useOrgId } from "@/store/session";
 import { useTheme } from "@/theme";
-import { formatJalaliDate, toPersianDigits } from "@bashgino/domain";
-import type { BodyMeasurement, NutritionLog, NutritionPlan, ProgressPhoto, WorkoutSessionSummary } from "@bashgino/types";
+import { formatJalaliDate, goalLabel, toPersianDigits } from "@bashgino/domain";
+import type {
+  BodyMeasurement,
+  NutritionLog,
+  NutritionPlan,
+  PlanAdherence,
+  ProgressPhoto,
+  TrainingPlan,
+  WorkoutSessionSummary,
+} from "@bashgino/types";
 
 const STATUS_LABEL: Record<string, string> = {
   ACTIVE: "فعال",
@@ -107,6 +120,14 @@ export default function ClientDetailScreen() {
     enabled: Boolean(orgId && clientId),
   });
 
+  // 30-day schedule adherence for this trainee's active plan (dated plans only).
+  const adherence = useQuery<PlanAdherence>({
+    queryKey: ["client-adherence", orgId, clientId],
+    queryFn: () => api.getPlanAdherence(orgId as string, { days: 30, clientId }),
+    enabled: Boolean(orgId && clientId),
+    staleTime: 60_000,
+  });
+
   // Navigation and dialog states
   const [activeTab, setActiveTab] = useState<DossierTab>("training");
   const [trainingSubView, setTrainingSubView] = useState<SubView>("plans");
@@ -115,6 +136,9 @@ export default function ClientDetailScreen() {
   const [notesDraft, setNotesDraft] = useState<string | null>(null);
   const [assignOpen, setAssignOpen] = useState(false);
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
+  const [assignPlanOpen, setAssignPlanOpen] = useState(false);
+  const [versionPlan, setVersionPlan] = useState<TrainingPlan | null>(null);
+  const [pendingActivate, setPendingActivate] = useState<TrainingPlan | null>(null);
 
   // Feedback modal state
   const [feedbackPhoto, setFeedbackPhoto] = useState<ProgressPhoto | null>(null);
@@ -144,6 +168,45 @@ export default function ClientDetailScreen() {
       show("مربی مسئول تعیین شد.", "success");
     },
     onError: (error) => show(error instanceof Error ? error.message : "تخصیص انجام نشد.", "error"),
+  });
+
+  const activatePlan = useMutation({
+    mutationFn: (variables: { plan: TrainingPlan; confirm?: boolean }) =>
+      api.updateTrainingPlan(orgId as string, variables.plan.id, {
+        status: "ACTIVE",
+        ...(variables.confirm ? { confirm_supersede: true } : {}),
+      }),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: qk.trainingPlans(orgId) });
+      void queryClient.invalidateQueries({ queryKey: qk.client(orgId, clientId) });
+      void queryClient.invalidateQueries({ queryKey: qk.clients(orgId) });
+      void queryClient.invalidateQueries({ queryKey: ["client-adherence", orgId, clientId] });
+      setPendingActivate(null);
+      setVersionPlan(null);
+      show(`«${variables.plan.name}» به‌عنوان برنامه فعال تنظیم شد.`, "success");
+    },
+    onError: (error, variables) => {
+      if ((error as { code?: string })?.code === "ACTIVE_PLAN_EXISTS") {
+        setPendingActivate(variables.plan);
+        return;
+      }
+      show(error instanceof Error ? error.message : "فعال‌سازی برنامه انجام نشد.", "error");
+    },
+  });
+
+  // Nutrition activation mirrors the training rule: activating one copy
+  // deactivates the others for this trainee (server-side, same request).
+  const activateNutrition = useMutation({
+    mutationFn: (plan: NutritionPlan) =>
+      api.updateNutritionPlan(orgId as string, plan.id, { is_active: true }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ["client-nutrition-plans", orgId, clientId],
+      });
+      show("رژیم به‌عنوان برنامه فعال تنظیم شد.", "success");
+    },
+    onError: (error) =>
+      show(error instanceof Error ? error.message : "فعال‌سازی رژیم انجام نشد.", "error"),
   });
 
   const toggleArchive = useMutation({
@@ -200,6 +263,9 @@ export default function ClientDetailScreen() {
   const trainee = client.user;
   const isArchived = client.status === "ARCHIVED";
   const latestMeasurement = (measurements.data ?? [])[0] ?? null;
+  const bmi =
+    client.height_cm && client.weight_kg ? client.weight_kg / ((client.height_cm / 100) ** 2) : null;
+  const adherenceData = adherence.data;
 
   return (
     <AppScreen
@@ -255,6 +321,47 @@ export default function ClientDetailScreen() {
         </View>
       </View>
 
+      {client.injury_history ? (
+        <Card
+          style={{
+            gap: 6,
+            backgroundColor: theme.colors.warningSubtle,
+            borderColor: theme.colors.warningBorder,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <AlertTriangle size={16} color={theme.colors.warning} strokeWidth={2} />
+            <AppText variant="caption" weight="semibold" tone="warning">
+              ملاحظه پزشکی
+            </AppText>
+          </View>
+          <AppText variant="caption" tone="secondary">
+            {client.injury_history}
+          </AppText>
+        </Card>
+      ) : null}
+
+      {client.age != null || client.height_cm != null || client.weight_kg != null ? (
+        <View style={{ gap: theme.spacing.sm }}>
+          <View style={{ flexDirection: "row", gap: theme.spacing.sm }}>
+            {client.age != null ? (
+              <StatTile label="سن" value={`${toPersianDigits(client.age)} سال`} />
+            ) : null}
+            {client.height_cm != null ? (
+              <StatTile label="قد" value={`${toPersianDigits(client.height_cm)} سانتی‌متر`} />
+            ) : null}
+          </View>
+          <View style={{ flexDirection: "row", gap: theme.spacing.sm }}>
+            {client.weight_kg != null ? (
+              <StatTile label="وزن" value={`${toPersianDigits(client.weight_kg)} کیلوگرم`} />
+            ) : null}
+            {bmi != null ? (
+              <StatTile label="شاخص توده بدنی (BMI)" value={toPersianDigits(Number(bmi.toFixed(1)))} />
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
       {/* Primary Coach Card */}
       <Card style={{ gap: 10 }}>
         <SectionHeader
@@ -285,6 +392,38 @@ export default function ClientDetailScreen() {
           </AppText>
         )}
       </Card>
+
+      {adherenceData?.available && adherenceData.percent != null ? (
+        <Card style={{ gap: 6 }}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+            <AppText variant="caption" weight="semibold">
+              پایبندی ۳۰ روز اخیر
+            </AppText>
+            <AppText variant="caption" weight="semibold" tone="brand" numeric>
+              ٪{toPersianDigits(adherenceData.percent)}
+            </AppText>
+          </View>
+          <View
+            style={{
+              height: 6,
+              borderRadius: theme.radius.full,
+              backgroundColor: theme.colors.surfaceSubtle,
+              overflow: "hidden",
+            }}
+          >
+            <View
+              style={{
+                width: `${Math.min(100, Math.max(0, Math.round(adherenceData.percent)))}%`,
+                height: 6,
+                backgroundColor: theme.colors.primary,
+              }}
+            />
+          </View>
+          <AppText variant="caption" tone="muted" numeric>
+            {toPersianDigits(adherenceData.completed)} از {toPersianDigits(adherenceData.scheduled)} جلسه انجام شد
+          </AppText>
+        </Card>
+      ) : null}
 
       {/* Dossier Tabs */}
       <SegmentedTabs
@@ -319,34 +458,93 @@ export default function ClientDetailScreen() {
                   icon={<Dumbbell size={24} color={theme.colors.brandInk} strokeWidth={1.8} />}
                 />
               ) : (
-                clientPlans.map((plan) => (
-                  <Card
-                    key={plan.id}
-                    padded={false}
-                    onPress={() => router.push(`/training/plans/${plan.id}` as never)}
-                    style={{ padding: theme.spacing.md, gap: 4 }}
-                  >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <View style={{ flex: 1 }}>
-                        <AppText variant="body" weight="medium" numberOfLines={1}>
-                          {plan.name}
-                        </AppText>
-                        <AppText variant="caption" tone="muted" numberOfLines={1}>
-                          {plan.status === "ACTIVE" ? "فعال" : plan.status === "DRAFT" ? "پیش‌نویس" : plan.status}
-                          {plan.start_date ? ` · شروع ${formatJalaliDate(plan.start_date, { format: "medium" })}` : ""}
-                        </AppText>
+                clientPlans.map((plan) => {
+                  const isActivePlan = plan.status === "ACTIVE";
+                  const dayCount = plan.days?.length ?? 0;
+                  const exerciseCount = (plan.days ?? []).reduce(
+                    (total, day) => total + (day.exercises?.length ?? 0),
+                    0,
+                  );
+                  const busyThis =
+                    activatePlan.isPending && activatePlan.variables?.plan.id === plan.id;
+                  return (
+                    <Card key={plan.id} padded={false} style={{ padding: theme.spacing.md, gap: 8 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        <View style={{ flex: 1, gap: 4 }}>
+                          <View
+                            style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}
+                          >
+                            <AppText variant="body" weight="semibold" numberOfLines={1} style={{ flexShrink: 1 }}>
+                              {plan.name}
+                            </AppText>
+                            <Badge label={`نسخه ${toPersianDigits(plan.revision_number ?? 1)}`} tone="primary" />
+                            {isActivePlan ? (
+                              <Badge label="فعال" tone="success" />
+                            ) : plan.status === "DRAFT" ? (
+                              <Badge label="پیش‌نویس" tone="warning" />
+                            ) : null}
+                          </View>
+                          <AppText variant="caption" tone="muted" numberOfLines={1}>
+                            {goalLabel(plan.goal)}
+                            {plan.start_date
+                              ? ` · شروع ${formatJalaliDate(plan.start_date, { format: "medium" })}`
+                              : ""}
+                          </AppText>
+                        </View>
+                        <Pressable
+                          onPress={() => setVersionPlan(plan)}
+                          hitSlop={10}
+                          accessibilityRole="button"
+                          accessibilityLabel="مشاهده نسخه و جزئیات برنامه"
+                          style={{
+                            padding: 8,
+                            borderRadius: theme.radius.full,
+                            backgroundColor: theme.colors.surfaceSubtle,
+                          }}
+                        >
+                          <History size={16} color={theme.colors.textSecondary} strokeWidth={2} />
+                        </Pressable>
                       </View>
-                      <ChevronLeft size={18} color={theme.colors.textMuted} strokeWidth={2} />
-                    </View>
-                  </Card>
-                ))
+                      <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+                        <MetaChip label={`${toPersianDigits(dayCount)} روز`} />
+                        <MetaChip label={`${toPersianDigits(exerciseCount)} حرکت`} />
+                      </View>
+                      <View style={{ flexDirection: "row", gap: 8 }}>
+                        <Button
+                          label="مشاهده جزئیات"
+                          size="sm"
+                          variant="secondary"
+                          style={{ flex: 1 }}
+                          onPress={() => setVersionPlan(plan)}
+                        />
+                        <Button
+                          label="ویرایش"
+                          size="sm"
+                          variant="secondary"
+                          style={{ flex: 1 }}
+                          onPress={() => router.push(`/training/plans/${plan.id}` as never)}
+                        />
+                      </View>
+                      {!isActivePlan ? (
+                        <Button
+                          label="انتخاب به‌عنوان برنامه فعال"
+                          size="sm"
+                          variant="outline"
+                          icon={CheckCircle2}
+                          loading={busyThis}
+                          onPress={() => activatePlan.mutate({ plan })}
+                        />
+                      ) : null}
+                    </Card>
+                  );
+                })
               )}
 
               <Button
-                label="انتخاب برنامه از کتابخانه"
+                label="اختصاص برنامه جدید"
                 variant="outline"
-                icon={CalendarRange}
-                onPress={() => router.push("/training")}
+                icon={Plus}
+                onPress={() => setAssignPlanOpen(true)}
                 fullWidth
               />
             </View>
@@ -380,27 +578,68 @@ export default function ClientDetailScreen() {
                   icon={<Utensils size={24} color={theme.colors.brandInk} strokeWidth={1.8} />}
                 />
               ) : (
-                (nutritionPlans.data ?? []).map((plan) => (
-                  <Card
-                    key={plan.id}
-                    padded={false}
-                    onPress={() => router.push(`/nutrition/plans/${plan.id}` as never)}
-                    style={{ padding: theme.spacing.md, gap: 4 }}
-                  >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <View style={{ flex: 1 }}>
-                        <AppText variant="body" weight="medium" numberOfLines={1}>
-                          {plan.name}
-                        </AppText>
-                        <AppText variant="caption" tone="muted">
-                          {plan.daily_calories_target ? `${toPersianDigits(plan.daily_calories_target)} کالری · ` : ""}
-                          {plan.meals?.length ? `${toPersianDigits(plan.meals.length)} وعده` : ""}
-                        </AppText>
+                (nutritionPlans.data ?? []).map((plan) => {
+                  const isActive = plan.is_active !== false;
+                  const mealCount = plan.meals?.length ?? 0;
+                  const foodCount = (plan.meals ?? []).reduce(
+                    (total, meal) => total + ((meal as { food_items?: unknown[] }).food_items?.length ?? 0),
+                    0,
+                  );
+                  const busyThis = activateNutrition.isPending && activateNutrition.variables?.id === plan.id;
+                  return (
+                    <Card key={plan.id} padded={false} style={{ padding: theme.spacing.md, gap: 8 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        <View style={{ flex: 1, gap: 3 }}>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <AppText variant="body" weight="semibold" numberOfLines={1} style={{ flexShrink: 1 }}>
+                              {plan.name}
+                            </AppText>
+                            {isActive ? (
+                              <Badge label="فعال" tone="success" />
+                            ) : (
+                              <Badge label="غیرفعال" tone="neutral" />
+                            )}
+                          </View>
+                          <AppText variant="caption" tone="muted" numberOfLines={1}>
+                            {plan.description || "دستورالعمل‌های غذایی"}
+                          </AppText>
+                        </View>
+                        <ChevronLeft size={18} color={theme.colors.textMuted} strokeWidth={2} />
                       </View>
-                      <ChevronLeft size={18} color={theme.colors.textMuted} strokeWidth={2} />
-                    </View>
-                  </Card>
-                ))
+                      <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+                        <MetaChip label={`${toPersianDigits(mealCount)} وعده`} />
+                        <MetaChip label={`${toPersianDigits(foodCount)} ماده`} />
+                        <MetaChip
+                          label={
+                            plan.daily_calories_target
+                              ? `${toPersianDigits(plan.daily_calories_target)} کالری`
+                              : "کالری هدف —"
+                          }
+                        />
+                      </View>
+                      <View style={{ flexDirection: "row", gap: 8 }}>
+                        <Button
+                          label="ویرایش"
+                          size="sm"
+                          variant="secondary"
+                          style={{ flex: 1 }}
+                          onPress={() => router.push(`/nutrition/plans/${plan.id}` as never)}
+                        />
+                        {!isActive ? (
+                          <Button
+                            label="انتخاب به‌عنوان برنامه فعال"
+                            size="sm"
+                            variant="outline"
+                            icon={CheckCircle2}
+                            loading={busyThis}
+                            style={{ flex: 1.4 }}
+                            onPress={() => activateNutrition.mutate(plan)}
+                          />
+                        ) : null}
+                      </View>
+                    </Card>
+                  );
+                })
               )}
 
               <Button
@@ -570,6 +809,45 @@ export default function ClientDetailScreen() {
           />
         </Card>
       )}
+
+      <PlanVersionSheet
+        visible={Boolean(versionPlan)}
+        plan={versionPlan}
+        orgId={orgId}
+        activating={activatePlan.isPending}
+        onRestored={() => {
+          void queryClient.invalidateQueries({ queryKey: ["client-adherence", orgId, clientId] });
+        }}
+        onClose={() => setVersionPlan(null)}
+        onActivate={() => {
+          if (versionPlan) activatePlan.mutate({ plan: versionPlan });
+        }}
+        onEdit={() => {
+          if (!versionPlan) return;
+          const id = versionPlan.id;
+          setVersionPlan(null);
+          router.push(`/training/plans/${id}` as never);
+        }}
+      />
+
+      <AssignPlanSheet
+        visible={assignPlanOpen}
+        orgId={orgId}
+        clientId={clientId}
+        onClose={() => setAssignPlanOpen(false)}
+      />
+
+      <Dialog
+        visible={Boolean(pendingActivate)}
+        title="جایگزینی برنامه فعال"
+        message={`«${pendingActivate?.name ?? ""}» به‌عنوان برنامه فعال تنظیم می‌شود و برنامه فعال قبلی جایگزین خواهد شد. سابقه تمرین‌ها حفظ می‌شود.`}
+        confirmLabel="جایگزینی برنامه فعال"
+        busy={activatePlan.isPending}
+        onCancel={() => setPendingActivate(null)}
+        onConfirm={() => {
+          if (pendingActivate) activatePlan.mutate({ plan: pendingActivate, confirm: true });
+        }}
+      />
 
       {/* Coach Assignment Sheet */}
       <Sheet

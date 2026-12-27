@@ -161,7 +161,6 @@ export function planSummaryOf(plan: TrainingPlan): PlanSummary {
       day_number: day.day_number,
       name: day.name,
       weekday: day.weekday,
-      scheduled_date: day.scheduled_date,
       exercise_count: day.exercises?.length ?? 0,
     })),
   };

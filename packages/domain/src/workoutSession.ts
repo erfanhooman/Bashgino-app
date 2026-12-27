@@ -35,6 +35,8 @@ export interface FlowExercise {
    */
   supersetGroup?: string | null;
   durationSeconds: number | null;
+  /** Per-set timed targets (card #169); null = uniform `durationSeconds`. */
+  durationPerSet?: number[] | null;
   restSeconds: number;
   instructions: string;
   weightKg: number | null;
@@ -116,15 +118,44 @@ export function repsTargetForSet(
   return repsFromTarget(reps);
 }
 
-/** Sets are clamped to the API's 1..50 so a bad payload cannot hang the flow. */
+/**
+ * Card #168: supersets run in rounds, not exercise-major.
+ *
+ * A contiguous run of 2+ rows sharing `supersetGroup` is interleaved by set
+ * number (`A1 → B1 → A2 → B2`); members with fewer sets drop out of later
+ * rounds. Solo rows stay set-major. The catalog cap mirrors the API (1..50).
+ */
 export function buildSteps(exercises: FlowExercise[]): FlowStep[] {
   const steps: FlowStep[] = [];
-  exercises.forEach((exercise, exerciseIndex) => {
-    const sets = Math.max(1, Math.min(exercise.targetSets || 1, 50));
-    for (let setNumber = 1; setNumber <= sets; setNumber += 1) {
-      steps.push({ exerciseIndex, setNumber });
+  const setsOf = (exercise: FlowExercise | undefined) =>
+    Math.max(1, Math.min(exercise?.targetSets || 1, 50));
+  let index = 0;
+  while (index < exercises.length) {
+    const group = exercises[index]?.supersetGroup;
+    let end = index + 1;
+    if (group) {
+      while (end < exercises.length && exercises[end]?.supersetGroup === group) end += 1;
     }
-  });
+    const count = end - index;
+    if (!group || count < 2) {
+      const sets = setsOf(exercises[index]);
+      for (let setNumber = 1; setNumber <= sets; setNumber += 1) {
+        steps.push({ exerciseIndex: index, setNumber });
+      }
+      index += 1;
+      continue;
+    }
+    const members = Array.from({ length: count }, (_, offset) => index + offset);
+    const maxSets = Math.max(...members.map((member) => setsOf(exercises[member])));
+    for (let round = 1; round <= maxSets; round += 1) {
+      members.forEach((member) => {
+        if (setsOf(exercises[member]) >= round) {
+          steps.push({ exerciseIndex: member, setNumber: round });
+        }
+      });
+    }
+    index = end;
+  }
   return steps;
 }
 
@@ -294,14 +325,39 @@ export function supersetPositionOf(exercises: FlowExercise[], index: number): nu
   return position;
 }
 
-/** Why confirm skips rest: the next step is the same real superset block. */
+/** Why confirm skips rest: the next step is the same round of the same real superset block. */
 export function continuesSuperset(
   exercises: FlowExercise[],
   currentIndex: number,
   nextIndex: number,
+  currentSetNumber?: number,
+  nextSetNumber?: number,
 ): boolean {
   const group = activeSupersetGroupOf(exercises, currentIndex);
-  return Boolean(group) && exercises[nextIndex]?.supersetGroup === group;
+  if (!group || exercises[nextIndex]?.supersetGroup !== group) return false;
+  // Card #168: same-round handoff (`A1 → B1`) skips rest; the round boundary
+  // (`B1 → A2`) rests. Callers that cannot know set numbers keep the legacy
+  // exercise-level check (unit-level helpers).
+  if (currentSetNumber !== undefined && nextSetNumber !== undefined) {
+    return currentSetNumber === nextSetNumber;
+  }
+  return true;
+}
+
+/** One timed target for a set (card #169): stored list wins, short lists repeat last. */
+export function durationTargetForSet(
+  durationSeconds: number | null | undefined,
+  durationPerSet: number[] | null | undefined,
+  setNumber: number,
+): number | null {
+  const clean = (durationPerSet ?? []).filter(
+    (item) => Number.isInteger(item) && item >= 1 && item <= 3600,
+  );
+  if (clean.length > 0) {
+    return clean[Math.min(Math.max(1, setNumber), clean.length) - 1] as number;
+  }
+  const base = Math.floor(Number(durationSeconds));
+  return Number.isFinite(base) && base > 0 ? Math.min(base, 3600) : null;
 }
 
 export function createSession(exercises: FlowExercise[], startedAt?: string): SessionState {
@@ -314,7 +370,9 @@ export function createSession(exercises: FlowExercise[], startedAt?: string): Se
     weights[stepKey(step)] = ex?.weightKg ?? ex?.previousWeightKg ?? 0;
   }
   const first = exercises[0];
-  const firstDuration = first?.durationSeconds ?? null;
+  const firstDuration = first
+    ? durationTargetForSet(first.durationSeconds, first.durationPerSet, steps[0]?.setNumber ?? 1)
+    : null;
   return {
     steps,
     stepIndex: 0,
@@ -342,7 +400,10 @@ function armStep(
   if (!target) {
     return { ...state, phase: "finish", running: false, workRemaining: 0, restRemaining: 0, restSkipped: false };
   }
-  const duration = exercises[target.exerciseIndex]?.durationSeconds ?? null;
+  const targetExercise = exercises[target.exerciseIndex];
+  const duration = targetExercise
+    ? durationTargetForSet(targetExercise.durationSeconds, targetExercise.durationPerSet, target.setNumber)
+    : null;
   return {
     ...state,
     stepIndex: index,
@@ -373,7 +434,10 @@ export function sessionReducer(
 ): SessionState {
   const current = state.steps[state.stepIndex] ?? null;
   const currentExercise = current ? exercises[current.exerciseIndex] : undefined;
-  const isTimed = Boolean(currentExercise?.durationSeconds);
+  const currentDuration = current
+    ? durationTargetForSet(currentExercise?.durationSeconds, currentExercise?.durationPerSet, current.setNumber)
+    : null;
+  const isTimed = Boolean(currentDuration);
 
   switch (action.type) {
     case "tick": {
@@ -402,11 +466,16 @@ export function sessionReducer(
       const nextStep = state.steps[state.stepIndex + 1];
       if (
         nextStep &&
-        continuesSuperset(exercises, current.exerciseIndex, nextStep.exerciseIndex)
+        continuesSuperset(
+          exercises,
+          current.exerciseIndex,
+          nextStep.exerciseIndex,
+          current.setNumber,
+          nextStep.setNumber,
+        )
       ) {
-        // Steps stay exercise-major, so a superset block is simply walked
-        // without rest: the whole A-sets → B-sets run confirms straight from
-        // one step into the next. Rest resumes when the walk leaves the group.
+        // Same round of a superset: A set r → B set r hands off directly with
+        // no rest. Finishing the round's last member (B r → A r+1) rests.
         return armStep(next, state.stepIndex + 1, exercises, true);
       }
       return restAfter(next, state.stepIndex + 1, Math.max(0, currentExercise?.restSeconds ?? 0), exercises);
@@ -456,14 +525,14 @@ export function sessionReducer(
     case "toggleTimer": {
       if (!isTimed) return state;
       if (state.workRemaining <= 0) {
-        return { ...state, workRemaining: currentExercise?.durationSeconds ?? 0, running: true };
+        return { ...state, workRemaining: currentDuration ?? 0, running: true };
       }
       return { ...state, running: !state.running };
     }
 
     case "resetTimer":
       if (!isTimed) return state;
-      return { ...state, workRemaining: currentExercise?.durationSeconds ?? 0, running: true };
+      return { ...state, workRemaining: currentDuration ?? 0, running: true };
 
     case "jumpTo": {
       const clamped = Math.min(Math.max(0, action.index), Math.max(0, state.steps.length - 1));
@@ -565,7 +634,9 @@ export function buildSessionLog(state: SessionState, exercises: FlowExercise[]):
           setWeight !== undefined && setWeight !== null
             ? setWeight
             : exercise?.weightKg ?? null,
-        actual_duration_seconds: timed ? exercise?.durationSeconds ?? null : null,
+        actual_duration_seconds: timed
+          ? durationTargetForSet(exercise?.durationSeconds, exercise?.durationPerSet, step.setNumber)
+          : null,
         is_completed: true as const,
       };
     });

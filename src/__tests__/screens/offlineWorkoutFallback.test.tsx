@@ -20,13 +20,19 @@ import WorkoutHubScreen from "@/app/(app)/workout/index";
 import SessionScreen from "@/app/session/[dayId]";
 import { SnackbarProvider } from "@/components/ui/overlay";
 import { useExerciseCatalogueSlice } from "@/hooks/useExerciseArtwork";
-import { useTodayWorkout, useWorkoutDay, useWorkoutSchedule } from "@/hooks/queries";
+import {
+  useTodayWorkout,
+  useWorkoutDay,
+  useWorkoutSchedule,
+  useWorkoutSessions,
+} from "@/hooks/queries";
 import { enqueueWorkoutSubmission } from "@/services/offline/outbox";
 import {
   isoToday,
   offlinePackStorageKey,
   type OfflinePackDocument,
 } from "@/services/offline/pack";
+import { isoWeekday } from "@bashgino/domain";
 import { ThemeProvider } from "@/theme";
 import type { TrainingPlanDay, WorkoutDayDetail } from "@bashgino/types";
 
@@ -49,13 +55,18 @@ jest.mock("@/hooks/queries", () => ({
   useWorkoutDay: jest.fn(),
   useTodayWorkout: jest.fn(),
   useWorkoutSchedule: jest.fn(),
+  useWorkoutSessions: jest.fn(),
 }));
 
 jest.mock("@/hooks/useExerciseArtwork", () => ({
   useExerciseCatalogueSlice: jest.fn(),
 }));
 
-jest.mock("@/services/api/endpoints", () => ({ completeWorkout: jest.fn() }));
+jest.mock("@/services/api/endpoints", () => ({
+  completeWorkout: jest.fn(),
+  saveWorkoutDraft: jest.fn().mockResolvedValue({}),
+  discardWorkoutDraft: jest.fn().mockResolvedValue(undefined),
+}));
 
 const metrics = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -90,7 +101,6 @@ const day = {
   description: null,
   order_index: 1,
   weekday: 0,
-  scheduled_date: null,
   exercises: [
     exercise("ex-1", "Plank", 45),
     exercise("ex-2", "Barbell Bench Press", null),
@@ -147,8 +157,35 @@ function pack(): OfflinePackDocument {
         schedule_mode: "WEEKLY",
         start_date: "2026-11-01",
         end_date: null,
+        days: [
+          {
+            id: "day-1",
+            name: "روز پایداری",
+            day_number: 1,
+            weekday: isoWeekday(isoToday()),
+            exercise_count: 2,
+            set_count: 2,
+            estimated_duration_minutes: 2,
+          },
+        ],
       },
-      occurrences: [],
+      occurrences: [
+        {
+          date: isoToday(),
+          weekday: isoWeekday(isoToday()),
+          is_today: true,
+          status: "SCHEDULED",
+          day: {
+            id: "day-1",
+            name: "روز پایداری",
+            day_number: 1,
+            weekday: isoWeekday(isoToday()),
+            exercise_count: 2,
+            set_count: 2,
+            estimated_duration_minutes: 2,
+          },
+        },
+      ],
     },
     days: { "day-1": detail },
     catalogue: {
@@ -216,7 +253,7 @@ describe("T6 · offline read fallback", () => {
 
     expect(await screen.findByText("روز پایداری")).toBeTruthy();
     expect(screen.getByText("پرس سینه هالتر")).toBeTruthy();
-    expect(screen.getByText("شروع جلسه")).toBeTruthy();
+    expect(screen.getByText("شروع تمرین")).toBeTruthy();
     expect(screen.getByText("آفلاین")).toBeTruthy();
     expect(screen.getByText(/آخرین همگام‌سازی/)).toBeTruthy();
     expect(screen.queryByText("این جلسه بارگذاری نشد.")).toBeNull();
@@ -264,7 +301,7 @@ describe("T6 · offline read fallback", () => {
 
     expect(await screen.findByText("روز پایداری")).toBeTruthy();
     expect(screen.getAllByText("در صف ارسال").length).toBeGreaterThanOrEqual(2);
-    expect(screen.queryByText("شروع جلسه")).toBeNull();
+    expect(screen.queryByText("شروع تمرین")).toBeNull();
   });
 
   it("renders today and the schedule from the pack on the workout hub", async () => {
@@ -282,6 +319,13 @@ describe("T6 · offline read fallback", () => {
       isRefetching: false,
       refetch: jest.fn(),
     } as unknown as ReturnType<typeof useWorkoutSchedule>);
+    jest.mocked(useWorkoutSessions).mockReturnValue({
+      data: [],
+      isLoading: false,
+      isError: false,
+      isRefetching: false,
+      refetch: jest.fn(),
+    } as unknown as ReturnType<typeof useWorkoutSessions>);
 
     await render(
       <Providers>
@@ -290,8 +334,8 @@ describe("T6 · offline read fallback", () => {
     );
 
     expect(await screen.findByText("روز پایداری")).toBeTruthy();
-    expect(screen.getByText("مشاهده و شروع")).toBeTruthy();
+    expect(screen.getAllByText("شروع تمرین").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("برنامه تمرینی بارگذاری نشد.")).toBeNull();
     expect(screen.queryByText("برنامه امروز بارگذاری نشد.")).toBeNull();
-    expect(screen.queryByText("تقویم تمرین بارگذاری نشد.")).toBeNull();
   });
 });

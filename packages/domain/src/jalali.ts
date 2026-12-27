@@ -313,6 +313,24 @@ export function weekdayNameFa(index: number): string {
   return JALALI_WEEK_DAYS[((index % 7) + 7) % 7]?.nameFa ?? "";
 }
 
+/** ISO date → `YYYY-MM-DD` shifted by `days` (UTC calendar math, DST-safe). */
+export function shiftIsoDate(iso: string, days: number): string {
+  const date = new Date(`${iso}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+/** `0 = شنبه … 6 = جمعه` for an ISO date (Saturday-first, mirroring the API). */
+export function isoWeekday(iso: string): number {
+  // getUTCDay: 0 = Sunday … 6 = Saturday → shift so Saturday is 0.
+  return (new Date(`${iso}T00:00:00Z`).getUTCDay() + 1) % 7;
+}
+
+/** The ISO date of `weekday` inside the Saturday→Friday week containing `todayIso`. */
+export function dateOfWeekday(weekday: number, todayIso: string): string {
+  return shiftIsoDate(todayIso, weekday - isoWeekday(todayIso));
+}
+
 /** "۲ روز پیش" / "امروز" — relative day label for session history. */
 export function relativeDayLabel(iso: string, now: Date = new Date()): string {
   const target = new Date(iso);

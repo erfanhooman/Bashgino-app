@@ -119,12 +119,16 @@ export function buildTemplatePayload(
 }
 
 export function templateScheduleMode(template?: { schedule_mode?: string | null } | null): ScheduleMode {
-  if (template?.schedule_mode === "FLEXIBLE") return "FLEXIBLE";
-  return template?.schedule_mode === "EXACT" ? "EXACT" : "WEEKLY";
+  // Legacy EXACT templates read as the weekly cycle (card #162).
+  return template?.schedule_mode === "FLEXIBLE" ? "FLEXIBLE" : "WEEKLY";
 }
 
-export function hydrateTemplateDays(template: { days?: unknown[] | null }): PlanDayDraft[] {
-  return hydrateWorkoutDays((template.days ?? []) as ApiWorkoutDay[]);
+export function hydrateTemplateDays(template: {
+  days?: unknown[] | null;
+  schedule_mode?: string | null;
+}): PlanDayDraft[] {
+  const mode = template?.schedule_mode === "FLEXIBLE" ? "FLEXIBLE" : "WEEKLY";
+  return hydrateWorkoutDays((template.days ?? []) as ApiWorkoutDay[], mode);
 }
 
 export function templateExerciseIds(template: { days?: unknown[] | null }): string[] {

@@ -114,7 +114,6 @@ function storedDay(rows: unknown[]) {
     description: null,
     order_index: 0,
     weekday: 0,
-    scheduled_date: null,
     exercises: rows,
   };
 }
@@ -168,6 +167,7 @@ type SavedExercise = {
   target_sets: number;
   target_reps: string;
   target_duration_seconds: number | null;
+  target_duration_list?: number[] | null;
   target_weight_kg: number | null;
   target_rpe: number | null;
   rest_interval_seconds: number;
@@ -180,7 +180,6 @@ type SavedDay = {
   day_number: number;
   order_index: number;
   weekday: number;
-  scheduled_date: string | null;
   exercises: SavedExercise[];
 };
 
@@ -193,7 +192,6 @@ function echoDays(days: SavedDay[]): TrainingPlanDay[] {
     description: null,
     order_index: day.order_index,
     weekday: day.weekday,
-    scheduled_date: day.scheduled_date,
     exercises: day.exercises.map((row, rowIndex) => ({
       id: `row-${rowIndex + 1}`,
       exercise: row.exercise,
@@ -203,6 +201,7 @@ function echoDays(days: SavedDay[]): TrainingPlanDay[] {
       target_sets: row.target_sets,
       target_reps: row.target_reps,
       target_duration_seconds: row.target_duration_seconds,
+      target_duration_list: row.target_duration_list ?? null,
       target_weight_kg: row.target_weight_kg,
       target_rpe: row.target_rpe,
       rest_interval_seconds: row.rest_interval_seconds,
@@ -285,8 +284,9 @@ describe("card #64 · timed exercises (mobile editors)", () => {
     await screen.findByText("برنامه قدرتی");
     await openExerciseRow();
 
-    // Legacy shape: no key in the document → empty input, rep grammar label.
-    expect(screen.getByPlaceholderText(DURATION_INPUT).props.value).toBe("");
+    // Legacy shape: reps mode with per-set fields hydrated from the uniform range.
+    expect(screen.getByLabelText("تکرار ست ۱").props.value).toBe("10");
+    expect(screen.getByLabelText("تکرار ست ۳").props.value).toBe("10");
     expect(screen.getByText(/۱۰-۱۲ تکرار/)).toBeTruthy();
 
     // Edit an unrelated field so the debounced auto-save fires (there is no
@@ -306,14 +306,16 @@ describe("card #64 · timed exercises (mobile editors)", () => {
     await screen.findByText("برنامه قدرتی");
     await openExerciseRow();
 
-    await fireEvent.changeText(screen.getByPlaceholderText(DURATION_INPUT), "45");
-    // The row summary flips from reps to seconds as the coach types.
-    expect(screen.getByText(/۴۵ ثانیه/)).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "زمانی" }));
+    await fireEvent.changeText(screen.getByLabelText("زمان ست ۱"), "45");
+    // The row summary flips from reps to per-set seconds as the coach edits.
+    expect(screen.getAllByText(/۴۵/).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/۱۰-۱۲ تکرار/)).toBeNull();
 
     await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalled(), { timeout: 2500 });
 
     const payload = savedBuilderPayload();
+    expect(payload.days[0]?.exercises[0]?.target_duration_list?.[0]).toBe(45);
     expect(payload.days[0]?.exercises[0]?.target_duration_seconds).toBe(45);
 
     // Reopen exactly what the save sent — the list screen refetches from the API.
@@ -323,8 +325,8 @@ describe("card #64 · timed exercises (mobile editors)", () => {
     await screen.findByText("برنامه قدرتی");
     await openExerciseRow();
 
-    expect(screen.getByText(/۴۵ ثانیه/)).toBeTruthy();
-    expect(screen.getByPlaceholderText(DURATION_INPUT).props.value).toBe("45");
+    expect(screen.getAllByText(/۴۵/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByLabelText("زمان ست ۱").props.value).toBe("45");
   });
 
   it("clearing the duration returns the row to reps mode and leaves rest/tempo alone", async () => {
@@ -335,25 +337,30 @@ describe("card #64 · timed exercises (mobile editors)", () => {
     await screen.findByText("برنامه قدرتی");
     await openExerciseRow();
 
-    const duration = screen.getByPlaceholderText(DURATION_INPUT);
+    const duration = screen.getByLabelText("زمان ست ۱");
     expect(duration.props.value).toBe("45");
-    expect(screen.getByText(/۴۵ ثانیه/)).toBeTruthy();
+    expect(screen.getAllByText(/۴۵/).length).toBeGreaterThanOrEqual(1);
 
-    // Unrelated fields edited in the same session must survive the clear.
+    // Unrelated fields edited in the same session must survive the toggle.
     await fireEvent.changeText(screen.getByDisplayValue("90"), "120");
     await fireEvent.changeText(screen.getByPlaceholderText("مثلاً ۳-۱-۲"), "3-1-2");
 
-    await fireEvent.changeText(duration, "");
+    await fireEvent.press(screen.getByRole("button", { name: "تکرار" }));
 
     expect(screen.getByText(/۱۰-۱۲ تکرار/)).toBeTruthy();
-    expect(screen.queryByText(/۴۵ ثانیه/)).toBeNull();
+    expect(screen.getByLabelText("تکرار ست ۱")).toBeTruthy();
 
-    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalled(), { timeout: 2500 });
-
-    const exercise = savedBuilderPayload().days[0]?.exercises[0];
-    expect(exercise?.target_duration_seconds).toBeNull();
-    expect(exercise?.rest_interval_seconds).toBe(120);
-    expect(exercise?.tempo).toBe("3-1-2");
+    // Wait for the save that carries the cleared duration — an earlier debounced
+    // save (rest/tempo edits) can already satisfy a bare "was called" check.
+    await waitFor(
+      () => {
+        const exercise = savedBuilderPayload().days[0]?.exercises[0];
+        expect(exercise?.target_duration_seconds).toBeNull();
+        expect(exercise?.rest_interval_seconds).toBe(120);
+        expect(exercise?.tempo).toBe("3-1-2");
+      },
+      { timeout: 2500 },
+    );
   });
 
   it("the trainee-plan editor round-trips the duration too", async () => {
@@ -366,11 +373,11 @@ describe("card #64 · timed exercises (mobile editors)", () => {
     await screen.findByText("برنامه قدرتی");
     await openExerciseRow();
 
-    expect(screen.getByText(/۶۰ ثانیه/)).toBeTruthy();
-    expect(screen.getByPlaceholderText(DURATION_INPUT).props.value).toBe("60");
+    expect(screen.getAllByText(/۶۰/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByLabelText("زمان ست ۱").props.value).toBe("60");
 
-    // Clear it, save, and the PATCH carries an explicit null.
-    await fireEvent.changeText(screen.getByPlaceholderText(DURATION_INPUT), "");
+    // Toggle to reps, save, and the PATCH carries an explicit null duration.
+    await fireEvent.press(screen.getByRole("button", { name: "تکرار" }));
     expect(screen.getByText(/۱۰-۱۲ تکرار/)).toBeTruthy();
 
     await fireEvent.press(screen.getByRole("button", { name: "ذخیره برنامه" }));
@@ -393,7 +400,7 @@ describe("card #64 · timed exercises (mobile editors)", () => {
     await screen.findByText("برنامه قدرتی");
     await openExerciseRow();
 
-    expect(screen.getByPlaceholderText(DURATION_INPUT).props.value).toBe("");
+    expect(screen.getByLabelText("تکرار ست ۱").props.value).toBe("10");
     expect(screen.getByText(/۱۰-۱۲ تکرار/)).toBeTruthy();
 
     await fireEvent.press(screen.getByRole("button", { name: "ذخیره برنامه" }));

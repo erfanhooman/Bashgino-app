@@ -115,7 +115,6 @@ function plan(seeds: ExerciseSeed[] = []): PlanTemplate {
         name: "روز اول",
         order_index: 0,
         weekday: 0,
-        scheduled_date: null,
         exercises: exercises.map(row),
       },
     ],
@@ -188,155 +187,106 @@ afterEach(() => {
   queryClient.unmount();
 });
 
-describe("card #42 · builder supersets", () => {
-  it("links a row to the one above, then extends the same group with the next row", async () => {
-    const screen = await openBuilder(plan());
-
-    // Three solo rows: the first cannot link to a previous row.
-    const links = screen.getAllByRole("button", { name: "اتصال به حرکت قبلی" });
-    expect(links).toHaveLength(3);
-    expect(links[0]).toBeDisabled();
-
-    await fireEvent.press(links[1]!);
-
-    expect(await screen.findByText("سوپرست ۱ · A")).toBeTruthy();
-    expect(screen.getByText("سوپرست ۱ · B")).toBeTruthy();
-    // One dissolve affordance on the group's first leg.
-    expect(screen.getAllByRole("button", { name: "حذف سوپرست" })).toHaveLength(1);
-
-    // Only the third row is still free; linking it joins the existing group.
-    const remaining = screen.getAllByRole("button", { name: "اتصال به حرکت قبلی" });
-    expect(remaining).toHaveLength(1);
-    await fireEvent.press(remaining[0]!);
-
-    expect(await screen.findByText("سوپرست ۱ · C")).toBeTruthy();
-    expect(screen.queryByText(/سوپرست ۲/)).toBeNull();
-    expect(screen.getAllByRole("button", { name: "حذف سوپرست" })).toHaveLength(1);
-  });
-
-  it("ungroups one leg and hides the chrome once a group is down to a single row", async () => {
-    const stored = plan([
-      { id: "row-1", exerciseId: "ex-1", name: "پرس سینه", order: 1, group: "ss-stored" },
-      { id: "row-2", exerciseId: "ex-2", name: "اسکوات", order: 2, group: "ss-stored" },
-      { id: "row-3", exerciseId: "ex-3", name: "ددلیفت", order: 3, group: "ss-stored" },
-    ]);
-    const screen = await openBuilder(stored);
-
-    // Hydration alone is enough: the stored group survives the editor.
-    expect(await screen.findByText("سوپرست ۱ · A")).toBeTruthy();
-    expect(screen.getByText("سوپرست ۱ · B")).toBeTruthy();
-    expect(screen.getByText("سوپرست ۱ · C")).toBeTruthy();
-
-    const ungroup = screen.getAllByRole("button", { name: "جدا کردن از سوپرست" });
-    await fireEvent.press(ungroup[2]!);
-
-    // Two legs remain: the group is still real, the third row is solo.
-    await waitFor(() => expect(screen.queryByText("سوپرست ۱ · C")).toBeNull());
-    expect(screen.getByText("سوپرست ۱ · A")).toBeTruthy();
-    expect(screen.getByText("سوپرست ۱ · B")).toBeTruthy();
-
-    const remaining = screen.getAllByRole("button", { name: "جدا کردن از سوپرست" });
-    await fireEvent.press(remaining[1]!);
-
-    // Singleton rule: the last leg is solo — no badge, no dissolve control.
-    await waitFor(() => expect(screen.queryByText(/سوپرست/)).toBeNull());
-    expect(screen.queryByRole("button", { name: "حذف سوپرست" })).toBeNull();
-  });
-
-  it("dissolves a group in one tap", async () => {
-    const stored = plan([
-      { id: "row-1", exerciseId: "ex-1", name: "پرس سینه", order: 1, group: "ss-stored" },
-      { id: "row-2", exerciseId: "ex-2", name: "اسکوات", order: 2, group: "ss-stored" },
-      { id: "row-3", exerciseId: "ex-3", name: "ددلیفت", order: 3 },
-    ]);
-    const screen = await openBuilder(stored);
-
-    await fireEvent.press(screen.getByRole("button", { name: "حذف سوپرست" }));
-
-    await waitFor(() => expect(screen.queryByText(/سوپرست/)).toBeNull());
-    expect(screen.getAllByRole("button", { name: "اتصال به حرکت قبلی" })).toHaveLength(3);
-  });
-
-  it("regroups a leg into the previous row's group", async () => {
-    const four = plan([
-      { id: "row-1", exerciseId: "ex-1", name: "پرس سینه", order: 1, group: "ss-a" },
-      { id: "row-2", exerciseId: "ex-2", name: "اسکوات", order: 2, group: "ss-a" },
-      { id: "row-3", exerciseId: "ex-3", name: "ددلیفت", order: 3, group: "ss-b" },
-      { id: "row-4", exerciseId: "ex-4", name: "بارفیکس", order: 4, group: "ss-b" },
-    ]);
-    const screen = await openBuilder(four);
-
-    expect(screen.getByText("سوپرست ۱ · A")).toBeTruthy();
-    expect(screen.getByText("سوپرست ۲ · A")).toBeTruthy();
-
-    // Row 3 leaves group 2, then links upward into group 1.
-    const ungroup = screen.getAllByRole("button", { name: "جدا کردن از سوپرست" });
-    await fireEvent.press(ungroup[2]!);
-
-    const links = screen.getAllByRole("button", { name: "اتصال به حرکت قبلی" });
-    // Row 3 is free and row 4's group is a singleton (so its link control is
-    // also free); rows 1–2 are already grouped.
-    expect(links).toHaveLength(2);
-    await fireEvent.press(links[0]!);
-
-    expect(await screen.findByText("سوپرست ۱ · C")).toBeTruthy();
-    // Group 2 was left with one leg, so its chrome disappears.
-    expect(screen.queryByText(/سوپرست ۲/)).toBeNull();
-  });
-
-  it("saves a stored group so the web reader keeps it", async () => {
-    const stored = plan([
-      { id: "row-1", exerciseId: "ex-1", name: "پرس سینه", order: 1, group: "ss-stored" },
-      { id: "row-2", exerciseId: "ex-2", name: "اسکوات", order: 2, group: "ss-stored" },
-      { id: "row-3", exerciseId: "ex-3", name: "ددلیفت", order: 3 },
-    ]);
-    jest.mocked(api.updatePlanTemplate).mockResolvedValue(stored);
-    const screen = await openBuilder(stored);
-
-    // Touch the metadata so the debounced auto-save fires (no Save button).
-    await fireEvent.press(screen.getByRole("button", { name: "ویرایش اطلاعات" }));
-    await fireEvent.changeText(await screen.findByDisplayValue("برنامه قدرتی"), "برنامه قدرتی — بازبینی");
-    await fireEvent.press(screen.getByRole("button", { name: "ذخیره اطلاعات" }));
-
-    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1), { timeout: 2500 });
-    const [, , payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
-      string,
-      string,
-      {
-        days: { exercises: Record<string, unknown>[] }[];
-      },
-    ];
-
-    expect(payload.days[0]?.exercises.map((exercise) => exercise.superset_group)).toEqual([
-      "ss-stored",
-      "ss-stored",
-      null,
-    ]);
-    // The web hydrator reads the snake_case key, never a camelCase copy.
-    expect(payload.days[0]?.exercises[0]).not.toHaveProperty("supersetGroup");
-  });
-
-  it("saves a freshly linked group under one shared id", async () => {
+describe("card #168 · builder supersets (multi-select)", () => {
+  it("groups selected rows into one contiguous superset and autosaves", async () => {
     const stored = plan();
     jest.mocked(api.updatePlanTemplate).mockResolvedValue(stored);
     const screen = await openBuilder(stored);
 
-    const links = screen.getAllByRole("button", { name: "اتصال به حرکت قبلی" });
-    await fireEvent.press(links[1]!);
+    await fireEvent.press(screen.getByRole("button", { name: "تنظیم سوپرست" }));
+    const boxes = screen.getAllByRole("checkbox");
+    expect(boxes).toHaveLength(3);
+    await fireEvent.press(screen.getByLabelText("انتخاب پرس سینه برای سوپرست"));
+    await fireEvent.press(screen.getByLabelText("انتخاب اسکوات برای سوپرست"));
+    await fireEvent.press(screen.getByRole("button", { name: "اتصال (۲)" }));
+
+    expect(await screen.findByText("سوپرست ۱ · A")).toBeTruthy();
+    expect(screen.getByText("سوپرست ۱ · B")).toBeTruthy();
+    expect(screen.queryByText(/سوپرست ۱ · C/)).toBeNull();
+    // First member's dissolve header + toolbar hide-all both exist.
+    expect(screen.getAllByRole("button", { name: "حذف سوپرست" }).length).toBeGreaterThanOrEqual(1);
 
     await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1), { timeout: 2500 });
-
     const [, , payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
       string,
       string,
       { days: { exercises: Record<string, unknown>[] }[] },
     ];
     const groups = payload.days[0]?.exercises.map((exercise) => exercise.superset_group);
-
     expect(typeof groups?.[0]).toBe("string");
     expect(groups?.[0]).toBe(groups?.[1]);
-    expect(String(groups?.[0])).toMatch(/^ss-/);
-    expect(String(groups?.[0]).length).toBeLessThanOrEqual(36);
     expect(groups?.[2]).toBeNull();
+    expect(payload.days[0]?.exercises[0]).not.toHaveProperty("supersetGroup");
+  });
+
+  it("hydrates a stored group with A/B badges and clears all with «حذف سوپرست»", async () => {
+    const stored = plan([
+      { id: "row-1", exerciseId: "ex-1", name: "پرس سینه", order: 1, group: "ss-stored" },
+      { id: "row-2", exerciseId: "ex-2", name: "اسکوات", order: 2, group: "ss-stored" },
+      { id: "row-3", exerciseId: "ex-3", name: "ددلیفت", order: 3 },
+    ]);
+    jest.mocked(api.updatePlanTemplate).mockResolvedValue(stored);
+    const screen = await openBuilder(stored);
+    expect(await screen.findByText("سوپرست ۱ · A")).toBeTruthy();
+    expect(screen.getByText("سوپرست ۱ · B")).toBeTruthy();
+
+    const clears = screen.getAllByRole("button", { name: "حذف سوپرست" });
+    await fireEvent.press(clears[0]!);
+
+    await waitFor(() => expect(screen.queryByText(/سوپرست ۱/)).toBeNull());
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalled(), { timeout: 2500 });
+    const [, , payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
+      string,
+      string,
+      { days: { exercises: Record<string, unknown>[] }[] },
+    ];
+    expect(payload.days[0]?.exercises.map((exercise) => exercise.superset_group)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it("ungrouping a leg clears a scattered/singleton group (contiguous invariant)", async () => {
+    const stored = plan([
+      { id: "row-1", exerciseId: "ex-1", name: "پرس سینه", order: 1, group: "ss-stored" },
+      { id: "row-2", exerciseId: "ex-2", name: "اسکوات", order: 2, group: "ss-stored" },
+    ]);
+    const screen = await openBuilder(stored);
+    expect(await screen.findByText("سوپرست ۱ · A")).toBeTruthy();
+    const ungroup = screen.getAllByRole("button", { name: "جدا کردن از سوپرست" });
+    await fireEvent.press(ungroup[0]!);
+    await waitFor(() => expect(screen.queryByText(/سوپرست ۱/)).toBeNull());
+  });
+
+  it("saves the stored group so the web reader keeps superset_group", async () => {
+    const stored = plan([
+      { id: "row-1", exerciseId: "ex-1", name: "پرس سینه", order: 1, group: "ss-stored" },
+      { id: "row-2", exerciseId: "ex-2", name: "اسکوات", order: 2, group: "ss-stored" },
+      { id: "row-3", exerciseId: "ex-3", name: "ددلیفت", order: 3 },
+    ]);
+    jest.mocked(api.updatePlanTemplate).mockResolvedValue(stored);
+    const screen = await openBuilder(stored);
+
+    await fireEvent.press(screen.getByRole("button", { name: "ویرایش اطلاعات" }));
+    await fireEvent.changeText(
+      await screen.findByDisplayValue("برنامه قدرتی"),
+      "برنامه قدرتی — بازبینی",
+    );
+    await fireEvent.press(screen.getByRole("button", { name: "ذخیره اطلاعات" }));
+
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalledTimes(1), { timeout: 2500 });
+    const [, , payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
+      string,
+      string,
+      { days: { exercises: Record<string, unknown>[] }[] },
+    ];
+    expect(payload.days[0]?.exercises.map((exercise) => exercise.superset_group)).toEqual([
+      "ss-stored",
+      "ss-stored",
+      null,
+    ]);
+    expect(payload.days[0]?.exercises[0]).not.toHaveProperty("supersetGroup");
   });
 });

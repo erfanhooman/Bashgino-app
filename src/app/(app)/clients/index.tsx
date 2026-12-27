@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
 import { router } from "expo-router";
-import { ChevronLeft, Copy, Search, Send, UserPlus, Users } from "lucide-react-native";
+import { AlertTriangle, Copy, Phone, Search, Send, UserPlus, Users } from "lucide-react-native";
 import { useMemo, useState } from "react";
 import { View } from "react-native";
 
@@ -10,9 +10,10 @@ import { Button } from "@/components/ui/button";
 import { FieldError, Input } from "@/components/ui/form";
 import { ErrorState, SkeletonCard } from "@/components/ui/layout";
 import { Sheet, useSnackbar } from "@/components/ui/overlay";
-import { Avatar, Badge, Card, EmptyState, MetaChip } from "@/components/ui/surface";
+import { Avatar, Badge, Card, EmptyState } from "@/components/ui/surface";
 import { SegmentedTabs } from "@/components/ui/tabs";
 import { AppText, ltrIsolate } from "@/components/ui/text";
+import { ActivityBadge, lastWorkoutLine } from "@/features/clients/activity";
 import { useClients } from "@/hooks/queries";
 import * as api from "@/services/api/endpoints";
 import { qk, queryClient } from "@/services/query";
@@ -261,27 +262,66 @@ function ClientRow({ client }: { client: ClientProfile }) {
     <Card
       padded={false}
       onPress={() => router.push(`/clients/${client.id}` as never)}
-      style={{ padding: theme.spacing.md }}
+      style={{ padding: theme.spacing.md, gap: 10 }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <Avatar name={trainee?.full_name ?? "؟"} />
-        <View style={{ flex: 1, gap: 3 }}>
+        <Avatar name={trainee?.full_name ?? "؟"} size={44} />
+        <View style={{ flex: 1, gap: 2 }}>
           <AppText variant="body" weight="semibold" numberOfLines={1}>
             {trainee?.full_name ?? "بدون نام"}
           </AppText>
-          <AppText variant="caption" tone="muted" numeric>
-            {ltrIsolate(trainee?.phone_number ?? "—")}
-          </AppText>
-          <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
-            <Badge label={STATUS_LABEL[status] ?? status} tone={tone} />
-            {client.primary_coach ? (
-              <MetaChip label={`مربی: ${client.primary_coach.full_name}`} />
-            ) : (
-              <Badge label="بدون مربی" tone="warning" />
-            )}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+            <Phone size={12} color={theme.colors.textMuted} strokeWidth={2} />
+            <AppText variant="caption" tone="muted" numeric>
+              {ltrIsolate(trainee?.phone_number ?? "—")}
+            </AppText>
           </View>
         </View>
-        <ChevronLeft size={18} color={theme.colors.textMuted} strokeWidth={2} />
+        <View style={{ alignItems: "flex-end", gap: 4 }}>
+          <Badge label={STATUS_LABEL[status] ?? status} tone={tone} />
+        </View>
+      </View>
+
+      <View
+        style={{
+          borderRadius: theme.radius.md,
+          backgroundColor: theme.colors.surfaceSubtle,
+          padding: theme.spacing.sm,
+          gap: 6,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <AppText variant="overline" tone="muted">
+            برنامه فعال:
+          </AppText>
+          <AppText variant="caption" weight="medium" numberOfLines={1} style={{ flexShrink: 1 }}>
+            {client.active_plan?.name ?? "بدون برنامه فعال"}
+          </AppText>
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <AppText variant="overline" tone="muted">
+            آخرین تمرین:
+          </AppText>
+          <AppText variant="caption" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>
+            {lastWorkoutLine(client.last_workout_completed_at)}
+          </AppText>
+        </View>
+      </View>
+
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <AppText variant="overline" tone="muted" numberOfLines={1} style={{ flexShrink: 1 }}>
+          مربی اصلی: {client.primary_coach?.full_name ?? "تعیین نشده"}
+        </AppText>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <ActivityBadge status={client.workout_status} />
+          {client.injury_history ? (
+            <Badge
+              label="ملاحظه پزشکی"
+              tone="warning"
+              icon={<AlertTriangle size={12} color={theme.colors.warning} strokeWidth={2} />}
+            />
+          ) : null}
+        </View>
       </View>
     </Card>
   );

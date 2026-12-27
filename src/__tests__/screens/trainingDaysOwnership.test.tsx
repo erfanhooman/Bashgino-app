@@ -117,15 +117,13 @@ function storedDay({
   weekday,
   exerciseId,
   exerciseName,
-  scheduledDate = null,
 }: {
   id: string;
   name: string;
   order: number;
-  weekday: number;
+  weekday: number | null;
   exerciseId: string;
   exerciseName: string;
-  scheduledDate?: string | null;
 }) {
   return {
     id,
@@ -133,7 +131,6 @@ function storedDay({
     name,
     order_index: order,
     weekday,
-    scheduled_date: scheduledDate,
     exercises: [
       {
         id: `${id}-row`,
@@ -210,7 +207,6 @@ type SavedDay = {
   day_number: number;
   order_index: number;
   weekday: number;
-  scheduled_date: string | null;
   exercises: { exercise: string; order_index: number }[];
 };
 
@@ -269,7 +265,8 @@ describe("card #61 · schedule ownership (mobile)", () => {
     // Expanding a day exposes its weekday picker and its row actions.
     await fireEvent.press(screen.getByRole("button", { name: "روز الف — باز کردن" }));
 
-    expect(screen.getByText("روز هفته (اختیاری)")).toBeTruthy();
+    expect(screen.getByText("روز هفته")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "آزاد" })).toBeNull();
     for (const label of WEEK_DAY_LABELS) {
       expect(screen.getByRole("button", { name: label })).toBeTruthy();
     }
@@ -277,6 +274,33 @@ describe("card #61 · schedule ownership (mobile)", () => {
     expect(screen.getByRole("button", { name: "تکرار روز" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "بالا" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "پایین" })).toBeTruthy();
+  });
+
+  it("FLEXIBLE hides the weekday picker; switching to روزهای هفته assigns unique weekdays", async () => {
+    const flex = twoDayPlan({
+      schedule_mode: "FLEXIBLE",
+      days: [
+        storedDay({ id: "day-1", name: "روز الف", order: 0, weekday: null, exerciseId: "ex-1", exerciseName: "پرس سینه" }),
+        storedDay({ id: "day-2", name: "روز ب", order: 1, weekday: null, exerciseId: "ex-2", exerciseName: "اسکات" }),
+      ],
+    });
+    stubBuilder(flex);
+    mockParams.current = { id: "tpl-1" };
+
+    const screen = await renderScreen(<TrainingBuilderScreen />);
+    await screen.findByText("برنامه قدرتی");
+    await fireEvent.press(screen.getByRole("button", { name: "روز الف — باز کردن" }));
+
+    expect(screen.queryByText("روز هفته")).toBeNull();
+    expect(screen.queryByRole("button", { name: "آزاد" })).toBeNull();
+    for (const label of WEEK_DAY_LABELS) {
+      expect(screen.queryByRole("button", { name: label })).toBeNull();
+    }
+
+    await fireEvent.press(screen.getByRole("button", { name: "روزهای هفته" }));
+    expect(screen.getByText("روز هفته")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "شنبه" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "یکشنبه" })).toBeTruthy();
   });
 
   it("days CRUD + reorder keeps the data through the save round-trip", async () => {
@@ -293,7 +317,7 @@ describe("card #61 · schedule ownership (mobile)", () => {
     expect(screen.getByDisplayValue("دوشنبه")).toBeTruthy();
     await fireEvent.press(screen.getByRole("button", { name: "دوشنبه — بستن" }));
 
-    // duplicate → a copy of day A, still carrying its weekday until re-picked.
+    // duplicate → a copy of day A takes the next free weekday (سه‌شنبه), then is re-picked.
     await fireEvent.press(screen.getByRole("button", { name: "روز الف — باز کردن" }));
     await fireEvent.press(screen.getByRole("button", { name: "تکرار روز" }));
     expect(screen.getByDisplayValue("روز الف (کپی)")).toBeTruthy();
@@ -314,10 +338,20 @@ describe("card #61 · schedule ownership (mobile)", () => {
     await fireEvent.press(screen.getByRole("button", { name: "حذف روز" }));
     expect(screen.queryByText("دوشنبه")).toBeNull();
 
-    // auto-save → three days survive, in the order the coach left them.
-    await waitFor(() => expect(screen.getByText("ذخیره شد")).toBeTruthy(), { timeout: 3000 });
+    // auto-save → three days survive, in the order the coach left them. An
+    // earlier debounce may already have written the 4-day snapshot, so wait
+    // for the latest payload to settle on the removed-day state.
+    await waitFor(
+      () => {
+        const calls = jest.mocked(api.updatePlanTemplate).mock.calls;
+        const latest = calls[calls.length - 1]?.[2] as SavedPayload | undefined;
+        expect(latest?.days).toHaveLength(3);
+      },
+      { timeout: 3000 },
+    );
     const calls = jest.mocked(api.updatePlanTemplate).mock.calls;
-    const [, templateId, payload] = calls[calls.length - 1] as [string, string, SavedPayload];
+    const lastCall = calls[calls.length - 1] as [string, string, SavedPayload];
+    const [, templateId, payload] = lastCall;
     expect(templateId).toBe("tpl-1");
     expect(payload.schedule_mode).toBe("WEEKLY");
     expect(payload.days).toHaveLength(3);
@@ -337,11 +371,10 @@ describe("card #61 · schedule ownership (mobile)", () => {
     expect(api.setPlanTemplateAssignments).not.toHaveBeenCalled();
   });
 
-  it("save round-trip keeps N days, M assignments and an EXACT schedule mode", async () => {
-    // The phone now edits the per-day date and serialises the mode through, so
-    // an EXACT plan keeps both its mode and its stored dates.
-    const exact = plan({
-      schedule_mode: "EXACT",
+  it("save round-trip keeps N days, M assignments and a WEEKLY schedule mode", async () => {
+    // Card #162: two modes only — a WEEKLY plan keeps its mode and weekdays.
+    const weekly = plan({
+      schedule_mode: "WEEKLY",
       day_count: 2,
       exercise_count: 2,
       assignments,
@@ -353,7 +386,6 @@ describe("card #61 · schedule ownership (mobile)", () => {
           weekday: 0,
           exerciseId: "ex-1",
           exerciseName: "پرس سینه",
-          scheduledDate: "2026-11-10",
         }),
         storedDay({
           id: "day-2",
@@ -362,41 +394,36 @@ describe("card #61 · schedule ownership (mobile)", () => {
           weekday: 1,
           exerciseId: "ex-2",
           exerciseName: "اسکات",
-          scheduledDate: "2026-11-12",
         }),
       ],
     });
-    jest.mocked(api.updatePlanTemplate).mockResolvedValue(exact);
+    jest.mocked(api.updatePlanTemplate).mockResolvedValue(weekly);
     jest.mocked(api.setPlanTemplateAssignments).mockResolvedValue(undefined as never);
-    stubBuilder(exact);
+    stubBuilder(weekly);
     mockParams.current = { id: "tpl-1" };
 
     const screen = await renderScreen(<TrainingBuilderScreen />);
     await screen.findByText("برنامه قدرتی");
-    // Both stored dates were hydrated and are visible on the day cards.
-    // Regex, because the formatter separates the year with an RTL-safe space.
-    expect(screen.getByText(/۱۹ آبان/)).toBeTruthy();
-    expect(screen.getByText(/۲۱ آبان/)).toBeTruthy();
+    // Both stored weekdays were hydrated onto the day cards (شنبه / یکشنبه).
+    expect(screen.getAllByText(/شنبه|یکشنبه/).length).toBeGreaterThanOrEqual(1);
 
     // A harmless metadata edit arms the debounced auto-save.
     await fireEvent.press(screen.getByRole("button", { name: "ویرایش اطلاعات" }));
     await fireEvent.changeText(await screen.findByDisplayValue("برنامه قدرتی"), "برنامه قدرتی ۲");
     await fireEvent.press(screen.getByRole("button", { name: "ذخیره اطلاعات" }));
 
-    await waitFor(() => expect(screen.getByText("ذخیره شد")).toBeTruthy(), { timeout: 3000 });
+    await waitFor(() => expect(api.updatePlanTemplate).toHaveBeenCalled(), { timeout: 3000 });
     const [, , payload] = jest.mocked(api.updatePlanTemplate).mock.calls[0] as [
       string,
       string,
       SavedPayload,
     ];
-    expect(payload.schedule_mode).toBe("EXACT");
+    expect(payload.schedule_mode).toBe("WEEKLY");
     expect(payload.days).toHaveLength(2);
     expect(payload.days.map((day) => day.name)).toEqual(["روز الف", "روز ب"]);
-    // The mode reaches the serializer, so each day keeps its own date.
-    expect(payload.days.map((day) => day.scheduled_date)).toEqual([
-      "2026-11-10",
-      "2026-11-12",
-    ]);
+    // The mode reaches the serializer with the stored weekdays and no date field.
+    expect(payload.days.map((day) => day.weekday)).toEqual([0, 1]);
+    expect(payload.days[0] && "scheduled_date" in payload.days[0]).toBe(false);
     // A content save never navigates away and never writes the assignment.
     expect(router.replace).not.toHaveBeenCalled();
     expect(api.setPlanTemplateAssignments).not.toHaveBeenCalled();

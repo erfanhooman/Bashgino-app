@@ -12,7 +12,8 @@ import { ErrorState, SkeletonCard } from "@/components/ui/layout";
 import { Dialog, useSnackbar } from "@/components/ui/overlay";
 import { Badge, Card, EmptyState, MetaChip, SectionHeader } from "@/components/ui/surface";
 import { AppText } from "@/components/ui/text";
-import { ExercisePickerSheet, PlanDayCard } from "@/features/training/PlanDayCard";
+import { PlanDayCard } from "@/features/training/PlanDayCard";
+import { BuilderExerciseWizardSheet } from "@/features/training/BuilderExerciseWizardSheet";
 import { ScheduleModePicker } from "@/features/training/ScheduleModePicker";
 import { useExerciseCatalogueSlice } from "@/hooks/useExerciseArtwork";
 import { useRequireRole } from "@/hooks/useRequireRole";
@@ -22,6 +23,7 @@ import { useOrgId } from "@/store/session";
 import { useTheme } from "@/theme";
 import {
   CUSTOM_GOAL,
+  MAX_TRAINING_DAYS,
   TRAINING_GOALS,
   buildTemplatePayload,
   createDay,
@@ -31,6 +33,8 @@ import {
   goalLabel,
   hydrateTemplateDays,
   hydrateTemplateMeta,
+  nextFreeWeekday,
+  normaliseScheduleDays,
   serializeWorkoutDays,
   templateScheduleMode,
   toPersianDigits,
@@ -256,6 +260,7 @@ export default function TrainingPlanEditorScreen() {
         <ScheduleModePicker
           value={scheduleMode}
           onChange={(mode) => {
+            setDays((current) => normaliseScheduleDays(current, mode));
             setScheduleMode(mode);
             touch();
           }}
@@ -271,7 +276,11 @@ export default function TrainingPlanEditorScreen() {
                 label="افزودن روز"
                 icon={Plus}
                 onPress={() => {
-                  setDays((current) => [...current, createDay(current, scheduleMode)]);
+                  setDays((current) =>
+                    current.length >= MAX_TRAINING_DAYS
+                      ? current
+                      : [...current, createDay(current, scheduleMode)],
+                  );
                   touch();
                 }}
               />
@@ -283,9 +292,13 @@ export default function TrainingPlanEditorScreen() {
               key={day.key}
               day={day}
               index={index}
+              scheduleMode={scheduleMode}
               canMoveUp={index > 0}
               canMoveDown={index < days.length - 1}
               onPatch={(patch) => {
+                if (patch.weekday !== undefined && scheduleMode === "FLEXIBLE" && patch.weekday !== null) {
+                  return;
+                }
                 setDays((current) => current.map((entry) => (entry.key === day.key ? { ...entry, ...patch } : entry)));
                 touch();
               }}
@@ -294,7 +307,14 @@ export default function TrainingPlanEditorScreen() {
                 touch();
               }}
               onDuplicate={() => {
-                setDays((current) => [...current, duplicateDay(day)]);
+                setDays((current) => {
+                  if (current.length >= MAX_TRAINING_DAYS) return current;
+                  const copy = duplicateDay(
+                    day,
+                    scheduleMode === "FLEXIBLE" ? null : nextFreeWeekday(current),
+                  );
+                  return [...current, copy];
+                });
                 touch();
               }}
               onMove={(direction) => {
@@ -361,7 +381,11 @@ export default function TrainingPlanEditorScreen() {
           variant="secondary"
           icon={Plus}
           onPress={() => {
-            setDays((current) => [...current, createDay(current, scheduleMode)]);
+            setDays((current) =>
+              current.length >= MAX_TRAINING_DAYS
+                ? current
+                : [...current, createDay(current, scheduleMode)],
+            );
             touch();
           }}
         />
@@ -375,19 +399,23 @@ export default function TrainingPlanEditorScreen() {
         </Card>
       ) : null}
 
-      <ExercisePickerSheet
+      <BuilderExerciseWizardSheet
         visible={Boolean(pickerDay)}
         onClose={() => setPickerDay(null)}
-        onSelect={(item: ExerciseLibraryItem) => {
+        onConfirm={(drafts) => {
           if (!pickerDay) return;
           setDays((current) =>
             current.map((entry) =>
               entry.key === pickerDay
-                ? { ...entry, exercises: [...entry.exercises, createExerciseDraft(item)] }
+                ? {
+                    ...entry,
+                    exercises: [...entry.exercises, ...drafts],
+                  }
                 : entry,
             ),
           );
           touch();
+          setPickerDay(null);
         }}
       />
 

@@ -8,10 +8,11 @@ import { AppText } from "@/components/ui/text";
 import { useTheme } from "@/theme";
 
 /**
- * Calendar mode for a training plan (web parity).
+ * Calendar mode for a training plan (web parity, card #162).
  *
- * WEEKLY pins each day to a weekday, EXACT gives each day its own date, and
- * FLEXIBLE leaves both optional so the athlete can pick any session freely.
+ * Two modes only: WEEKLY pins each day to a weekday (repeating forever) and
+ * FLEXIBLE leaves days dateless/free so the athlete can pick any session any
+ * time. There is no specific-date mode.
  */
 export function ScheduleModePicker({
   value,

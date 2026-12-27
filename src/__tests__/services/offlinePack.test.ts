@@ -85,7 +85,6 @@ const day: TrainingPlanDay = {
   description: null,
   order_index: 1,
   weekday: 0,
-  scheduled_date: null,
   exercises: [
     { ...exercise("ex-1", "Barbell Bench Press"), id: "row-1" },
     { ...exercise("ex-2", "Plank", 45), id: "row-2" },

@@ -132,7 +132,6 @@ function planDay(overrides: Record<string, unknown> = {}): TrainingPlanDay {
     description: null,
     order_index: 1,
     weekday: 0,
-    scheduled_date: null,
     exercises: [row()],
     ...overrides,
   } as unknown as TrainingPlanDay;
@@ -369,7 +368,6 @@ describe("card #43 · builder teaches and previews the pyramid", () => {
           description: null,
           order_index: 1,
           weekday: 0,
-          scheduled_date: null,
           exercises: [row()],
         },
       ],
@@ -395,18 +393,17 @@ describe("card #43 · builder teaches and previews the pyramid", () => {
     return view;
   }
 
-  it("shows the pyramid placeholder and previews resolved targets", async () => {
+  it("shows one reps input per set and updates resolved targets", async () => {
     const view = await openRow(template());
 
-    expect(await view.findByPlaceholderText("8-12 یا 12-10-8")).toBeTruthy();
+    expect((await view.findByLabelText("تکرار ست ۱")).props.value).toBe("10");
+    expect(view.getByLabelText("تکرار ست ۲").props.value).toBe("10");
+    expect(view.getByLabelText("تکرار ست ۳").props.value).toBe("10");
 
-    // A uniform range stays quiet; typing a pyramid reveals one target per set.
-    expect(view.queryByText(pyramid)).toBeNull();
-    await fireEvent.changeText(view.getByDisplayValue("10-12"), "12-10-8");
+    await fireEvent.changeText(view.getByLabelText("تکرار ست ۱"), "12");
+    await fireEvent.changeText(view.getByLabelText("تکرار ست ۲"), "10");
+    await fireEvent.changeText(view.getByLabelText("تکرار ست ۳"), "8");
     expect(await view.findByText(pyramid)).toBeTruthy();
-
-    await fireEvent.changeText(view.getByDisplayValue("12-10-8"), "10-12");
-    expect(view.queryByText(pyramid)).toBeNull();
   });
 
   it("never previews a timed row", async () => {
@@ -420,7 +417,6 @@ describe("card #43 · builder teaches and previews the pyramid", () => {
             description: null,
             order_index: 1,
             weekday: 0,
-            scheduled_date: null,
             exercises: [
               row({
                 target_reps: "12-10-8",
@@ -433,7 +429,7 @@ describe("card #43 · builder teaches and previews the pyramid", () => {
       }),
     );
 
-    expect(await view.findByDisplayValue("45")).toBeTruthy();
+    expect((await view.findByLabelText("زمان ست ۱")).props.value).toBe("45");
     expect(view.queryByText(pyramid)).toBeNull();
   });
 });

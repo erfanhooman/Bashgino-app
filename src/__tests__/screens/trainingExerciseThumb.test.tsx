@@ -30,7 +30,6 @@ function draftDay(): PlanDayDraft {
     name: "روز سینه",
     collapsed: false,
     weekday: 0,
-    scheduledDate: null,
     exercises: [
       {
         key: "row-1",
@@ -44,6 +43,7 @@ function draftDay(): PlanDayDraft {
         repsList: null,
         supersetGroup: null,
         durationSeconds: null,
+    durationList: null,
         weightKg: null,
         rpe: null,
         restSeconds: 90,

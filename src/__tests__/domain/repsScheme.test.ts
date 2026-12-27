@@ -49,7 +49,6 @@ function day(exercises: PlanExerciseDraft[]): PlanDayDraft {
     name: "روز سینه",
     collapsed: false,
     weekday: 0,
-    scheduledDate: null,
     exercises,
   };
 }
@@ -61,7 +60,6 @@ function apiDay(rows: Record<string, unknown>[]): ApiWorkoutDay {
     name: "روز اول",
     order_index: 1,
     weekday: 0,
-    scheduled_date: null,
     exercises: rows.map((row, index) => ({
       exercise: "ex-1",
       exercise_name: "پرس سینه",

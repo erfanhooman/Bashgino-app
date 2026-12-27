@@ -165,7 +165,6 @@ describe("training template contract", () => {
           name: " ",
           collapsed: false,
           weekday: 2,
-          scheduledDate: null,
           exercises: [],
         },
       ],

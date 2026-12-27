@@ -85,7 +85,6 @@ const day = {
   description: null,
   order_index: 1,
   weekday: 0,
-  scheduled_date: null,
   exercises: [
     exercise("ex-1", "پرس سینه", 1, 1, null),
     exercise("ex-2", "اسکوات", 2, 2, "ss-runner"),
@@ -201,12 +200,13 @@ afterEach(() => {
 const renderSession = () => render(<Providers><SessionScreen /></Providers>);
 
 describe("card #42 · runner superset cues", () => {
-  it("maps the day payload onto the flow and shows the work badge + no-rest chip", async () => {
+  it("maps the day payload onto the flow and shows the current round badge + handoff target", async () => {
     const screen = await renderSession();
 
-    // ex-2 is the first leg of the group → A.
-    expect(await screen.findByText("سوپرست ۱ · A")).toBeTruthy();
-    expect(screen.getByText("بدون استراحت · ادامه سوپرست")).toBeTruthy();
+    // Round-robin steps [solo, A1, B1, A2, B2]: step 2 is B's first leg.
+    expect(await screen.findByText("سوپرست ۱ · B")).toBeTruthy();
+    // The direct-handoff chip names the same-round partner (A2).
+    expect(screen.getByText("سوپرست ۱ · A")).toBeTruthy();
 
     // The screen handed the machine the stored link.
     const flow = jest.mocked(useSessionMachine).mock.calls[0]?.[0] as FlowExercise[];
@@ -229,8 +229,8 @@ describe("card #42 · runner superset cues", () => {
 
     await fireEvent.press(screen.getByRole("button", { name: "فهرست حرکات" }));
 
-    // B is only in the list (the work stage is on the group's first leg).
-    expect(await screen.findByText("سوپرست ۱ · B")).toBeTruthy();
+    // Both group members appear again in the jump list (work stage + list row).
+    expect((await screen.findAllByText("سوپرست ۱ · B")).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText("سوپرست ۱ · A").length).toBeGreaterThanOrEqual(2);
     // The solo row stays bare.
     expect(screen.queryByText("سوپرست ۱ · C")).toBeNull();

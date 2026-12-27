@@ -82,7 +82,6 @@ const day = {
   description: null,
   order_index: 1,
   weekday: 0,
-  scheduled_date: null,
   exercises: [exchange],
 } as unknown as TrainingPlanDay;
 
@@ -253,9 +252,9 @@ describe("M1 · muscle tags and the heatmap", () => {
 
     await openGuide();
 
-    expect(await screen.findByText("عضله اصلی: سینه")).toBeTruthy();
-    expect(screen.getByText("عضله اصلی: پشت بازو")).toBeTruthy();
-    expect(screen.getByText("عضله کمکی: سرشانه")).toBeTruthy();
+    expect((await screen.findAllByText("عضله اصلی: سینه")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("عضله اصلی: پشت بازو").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("عضله کمکی: سرشانه").length).toBeGreaterThan(0);
     const hidden = { includeHiddenElements: true } as const;
     expect(screen.getByTestId("muscle-heatmap", hidden)).toBeTruthy();
     expect(screen.getByText("نمای روبه‌رو", hidden)).toBeTruthy();
@@ -271,10 +270,10 @@ describe("M1 · muscle tags and the heatmap", () => {
     const deltoid = screen.getAllByTestId("muscle-region-deltoid_anterior", hidden);
     expect(fillOf(deltoid[0]!)).toBe(argb(lightTheme.heatSecondary));
     const calves = screen.getAllByTestId("muscle-region-calves", hidden);
-    expect(fillOf(calves[0]!)).toBe(argb(lightTheme.heatSilhouette));
+    expect(fillOf(calves[0]!)).toBe(argb(lightTheme.muscleRegion));
   });
 
-  it("paints the silhouette and legend with the theme-invariant heat palette", async () => {
+  it("paints the steel plate and legend with the muscle-map tokens", async () => {
     mockedDetail.mockResolvedValue(
       detail({
         primary_muscles: [muscle("m-chest", "سینه", "chest")],
@@ -293,28 +292,31 @@ describe("M1 · muscle tags and the heatmap", () => {
         backgroundColor?: string;
       };
 
-    // The panel stays on the intentionally-dark inverse surface in both themes.
+    // The panel is a theme-aware surface card (card #165 redesign).
     const panel = await screen.findByTestId("muscle-heatmap", hidden);
-    expect(flatStyle(panel).backgroundColor).toBe(lightTheme.inverseSurface);
+    expect(flatStyle(panel).backgroundColor).toBe(lightTheme.surface);
 
-    // Every body-base path and joint uses the silhouette fill + seam stroke.
+    // Silhouette, body-base paths and joints share the steel base fill + stroke.
     const silhouette = screen.getAllByTestId("muscle-silhouette", hidden);
     expect(silhouette.length).toBeGreaterThan(0);
     for (const node of silhouette) {
-      expect(paintOf(node).fill?.payload).toBe(argb(lightTheme.heatSilhouette));
-      expect(paintOf(node).stroke?.payload).toBe(argb(lightTheme.heatSeam));
+      expect(paintOf(node).fill?.payload).toBe(argb(lightTheme.muscleBase));
+      expect(paintOf(node).stroke?.payload).toBe(argb(lightTheme.muscleBaseStroke));
     }
 
-    // An untouched region reads as part of the silhouette, not as chart data.
+    // An untouched region reads as neutral muscle steel, not as chart data.
     const calves = screen.getAllByTestId("muscle-region-calves", hidden);
-    expect(paintOf(calves[0]!).fill?.payload).toBe(argb(lightTheme.heatSilhouette));
+    expect(paintOf(calves[0]!).fill?.payload).toBe(argb(lightTheme.muscleRegion));
 
-    // Legend dots follow the same heat tokens as the figure.
+    // Legend dots follow the same tokens as the figure (3 items incl. uninvolved).
     expect(flatStyle(screen.getByTestId("muscle-legend-primary", hidden)).backgroundColor).toBe(
       lightTheme.heatPrimary,
     );
     expect(flatStyle(screen.getByTestId("muscle-legend-secondary", hidden)).backgroundColor).toBe(
       lightTheme.heatSecondary,
+    );
+    expect(flatStyle(screen.getByTestId("muscle-legend-idle", hidden)).backgroundColor).toBe(
+      lightTheme.muscleRegion,
     );
 
     // The 25-region vocabulary is untouched; deep_core stays dormant.
@@ -326,14 +328,43 @@ describe("M1 · muscle tags and the heatmap", () => {
     expect(regionIds.size).toBe(25);
     expect(regionIds.has("muscle-region-deep_core")).toBe(false);
 
-    // Heat tokens are theme-invariant and pinned by the generated sync.
-    expect(lightTheme.heatPrimary).toBe("#EF4444");
-    expect(lightTheme.heatSecondary).toBe("#F97316");
-    expect(lightTheme.heatSilhouette).toBe("#1E2630");
-    expect(lightTheme.heatSeam).toBe("#111827");
-    for (const key of ["heatPrimary", "heatSecondary", "heatSilhouette", "heatSeam"] as const) {
+    // Highlight tokens are theme-invariant; the plate/steel flip with the theme.
+    expect(lightTheme.heatPrimary).toBe("#D93E54");
+    expect(lightTheme.heatSecondary).toBe("#E8A23A");
+    for (const key of ["heatPrimary", "heatSecondary"] as const) {
       expect(darkTheme[key]).toBe(lightTheme[key]);
     }
+    expect(lightTheme.musclePlate).toBe("#F3F6FB");
+    expect(darkTheme.musclePlate).toBe("#12161D");
+    expect(lightTheme.muscleRegion).toBe("#D3DDE9");
+    expect(darkTheme.muscleRegion).toBe("#3D4859");
+  });
+
+  it("switches to «تمرکز روی عضله» and dims uninvolved muscles", async () => {
+    mockedDetail.mockResolvedValue(
+      detail({
+        primary_muscles: [muscle("m-chest", "سینه", "chest")],
+        secondary_muscles: [],
+      }),
+    );
+
+    await openGuide();
+
+    const hidden = { includeHiddenElements: true } as const;
+    // Summary line + header + tabs from the reference layout.
+    expect(await screen.findByText("نقشه عضلانی", hidden)).toBeTruthy();
+    expect(screen.getAllByText("عضله اصلی: سینه", hidden).length).toBeGreaterThan(1);
+    expect(screen.getByText("عضلات درگیرنشده", hidden)).toBeTruthy();
+
+    const argb = (hex: string) => 0xff000000 + parseInt(hex.slice(1), 16);
+    const fillOf = (node: { props: unknown }) =>
+      (node.props as { fill?: { payload?: number } }).fill?.payload;
+
+    await fireEvent.press(screen.getByRole("tab", { name: "تمرکز روی عضله" }));
+    const calves = screen.getAllByTestId("muscle-region-calves", hidden);
+    expect(fillOf(calves[0]!)).toBe(argb(lightTheme.muscleRegionDim));
+    const chest = screen.getAllByTestId("muscle-region-chest", hidden);
+    expect(fillOf(chest[0]!)).toBe(argb(lightTheme.heatPrimary));
   });
 });
 
@@ -369,8 +400,8 @@ describe("M3 · muscles without a heatmap id", () => {
 
     await openGuide();
 
-    expect(await screen.findByText("عضله اصلی: سینه")).toBeTruthy();
-    expect(screen.getByText("عضله کمکی: سرشانه")).toBeTruthy();
+    expect((await screen.findAllByText("عضله اصلی: سینه")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("عضله کمکی: سرشانه").length).toBeGreaterThan(0);
     expect(screen.queryByTestId("muscle-heatmap", { includeHiddenElements: true })).toBeNull();
   });
 });
@@ -418,7 +449,7 @@ describe("M5 · deep_core is dormant in the SVG vocabulary", () => {
 
     await openGuide();
 
-    expect(await screen.findByText("عضله اصلی: مرکز عمقی")).toBeTruthy();
+    expect((await screen.findAllByText("عضله اصلی: مرکز عمقی")).length).toBeGreaterThan(0);
     const hidden = { includeHiddenElements: true } as const;
     expect(screen.getByTestId("muscle-heatmap", hidden)).toBeTruthy();
     expect(screen.getAllByTestId("muscle-region-chest", hidden).length).toBeGreaterThan(0);
@@ -437,6 +468,6 @@ describe("M6 · the stage itself opens the guide", () => {
 
     expect(await screen.findByText("متوجه شدم")).toBeTruthy();
     expect(mockedDetail).toHaveBeenCalledWith("ex-1");
-    expect(await screen.findByText("عضله اصلی: سینه")).toBeTruthy();
+    expect((await screen.findAllByText("عضله اصلی: سینه")).length).toBeGreaterThan(0);
   });
 });

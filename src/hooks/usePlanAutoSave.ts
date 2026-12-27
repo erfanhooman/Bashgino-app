@@ -53,24 +53,7 @@ export interface PlanAutoSave {
 function toMessage(error: unknown): string {
   return error instanceof Error && error.message.trim()
     ? error.message
-    : "ذخیره خودکار انجام نشد؛ دوباره تلاش کنید.";
-}
-
-/** Persian status line for the editor badge. */
-export function planAutoSaveMessage(state: PlanAutoSaveState): string {
-  switch (state) {
-    case "pending":
-    case "saving":
-      return "در حال ذخیره تغییرات…";
-    case "saved":
-      return "همه تغییرات ذخیره شد.";
-    case "blocked":
-      return "برای ذخیره خودکار، خطاهای برنامه را برطرف کنید.";
-    case "error":
-      return "ذخیره خودکار انجام نشد.";
-    default:
-      return "همه تغییرات ذخیره شده است.";
-  }
+    : "ذخیره تغییرات انجام نشد؛ دوباره تلاش کنید.";
 }
 
 export function usePlanAutoSave({

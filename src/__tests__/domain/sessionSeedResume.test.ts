@@ -274,7 +274,8 @@ describe("card #47 · parity fixture (checklist ticks vs carried done URL)", () 
     expect(mobile).toEqual(web);
     expect(mobile).toHaveLength(6);
     // Pyramid targets survive the transport per set.
-    expect(mobile.slice(0, 3).map((row) => row.actual_reps)).toEqual([12, 10, 8]);
+    // Card #168 round-robin order: A1(12) → B1(10) → A2(10) → B2(10) → A3(8) → C.
+    expect(mobile.slice(0, 5).map((row) => row.actual_reps)).toEqual([12, 10, 10, 10, 8]);
     // The timed row carries duration, never reps.
     expect(mobile[5]).toMatchObject({
       exercise_id: "c",
@@ -304,7 +305,7 @@ describe("card #47 · parity fixture (checklist ticks vs carried done URL)", () 
     // today; this is the one submit-shape difference, pinned so a web fix or a
     // mobile regression shows up here.
     expect(webRowsAll).toHaveLength(6);
-    expect(webRowsAll[4]).toMatchObject({
+    expect(webRowsAll[3]).toMatchObject({
       exercise_id: "b",
       set_number: 2,
       is_completed: false,

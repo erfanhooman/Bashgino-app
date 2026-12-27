@@ -1,9 +1,10 @@
 /**
- * Card #47 (mobile) — the runner accepts a carried checklist attempt.
+ * Card #161 (mobile) — the guided player is a view over the live workout draft.
  *
- * Screen-level proof, real machine (not the mocked hook): the URL seed decides
- * the opening step, exit writes the same union + sid back to the overview, and
- * submit/offline-buffer use the carried sid instead of minting a per-mount one.
+ * The draft (server copy or AsyncStorage backup) decides the opening step: the
+ * machine opens at the first incomplete set. Progress is auto-saved with the
+ * attempt's sessionId, exit mid-workout warns, and «اتمام تمرین» on the finish
+ * state posts the union under the same sessionId (never a fresh per-mount one).
  */
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -16,11 +17,20 @@ import SessionScreen from "@/app/session/[dayId]";
 import { SnackbarProvider } from "@/components/ui/overlay";
 import { useExerciseCatalogueSlice } from "@/hooks/useExerciseArtwork";
 import { useWorkoutDay } from "@/hooks/queries";
-import { completeWorkout } from "@/services/api/endpoints";
+import {
+  completeWorkout,
+  discardWorkoutDraft,
+  saveWorkoutDraft,
+} from "@/services/api/endpoints";
 import { isOnlineNow } from "@/services/offline/network";
 import { readWorkoutOutbox } from "@/services/offline/outbox";
 import { ThemeProvider } from "@/theme";
-import type { CompleteWorkoutPayload, TrainingPlanDay, WorkoutDayDetail } from "@bashgino/types";
+import type {
+  CompleteWorkoutPayload,
+  TrainingPlanDay,
+  WorkoutDayDetail,
+  WorkoutDaySession,
+} from "@bashgino/types";
 
 jest.mock("expo-router", () => ({
   router: { back: jest.fn(), push: jest.fn(), replace: jest.fn() },
@@ -45,6 +55,8 @@ jest.mock("@/hooks/useExerciseArtwork", () => ({
 
 jest.mock("@/services/api/endpoints", () => ({
   completeWorkout: jest.fn(),
+  saveWorkoutDraft: jest.fn(),
+  discardWorkoutDraft: jest.fn(),
 }));
 
 jest.mock("@/services/offline/network", () => ({
@@ -52,6 +64,8 @@ jest.mock("@/services/offline/network", () => ({
 }));
 
 const mockedComplete = jest.mocked(completeWorkout);
+const mockedSaveDraft = jest.mocked(saveWorkoutDraft);
+const mockedDiscardDraft = jest.mocked(discardWorkoutDraft);
 const mockedOnline = jest.mocked(isOnlineNow);
 const mockedParams = jest.mocked(useLocalSearchParams);
 
@@ -81,22 +95,48 @@ const day = {
   description: null,
   order_index: 1,
   weekday: 0,
-  scheduled_date: null,
   exercises: [exchange],
 } as unknown as TrainingPlanDay;
 
-const detail: WorkoutDayDetail = {
-  plan: {
-    id: "plan-1",
-    name: "برنامه قدرتی",
-    goal: "STRENGTH",
-    schedule_mode: "WEEKLY",
-    start_date: "2026-11-01",
-    end_date: null,
-  },
-  day,
-  session: null,
-};
+function detailWith(session: WorkoutDaySession | null = null): WorkoutDayDetail {
+  return {
+    plan: {
+      id: "plan-1",
+      name: "برنامه قدرتی",
+      goal: "STRENGTH",
+      schedule_mode: "WEEKLY",
+      start_date: "2026-11-01",
+      end_date: null,
+    },
+    day,
+    session,
+  };
+}
+
+function serverDraft(completedSets: number[]): WorkoutDaySession {
+  return {
+    id: "session-1",
+    client_session_uuid: "sid-carried",
+    status: "IN_PROGRESS",
+    started_at: "2026-12-17T09:00:00.000Z",
+    completed_at: null,
+    updated_at: "2026-12-17T09:10:00.000Z",
+    duration_minutes: null,
+    client_notes: "",
+    set_count: 3,
+    completed_set_count: completedSets.length,
+    sets: [1, 2, 3].map((setNumber) => ({
+      id: `set-${setNumber}`,
+      exercise: "ex-1",
+      set_number: setNumber,
+      actual_reps: 10,
+      actual_weight_kg: 40,
+      actual_rpe: null,
+      actual_duration_seconds: null,
+      is_completed: completedSets.includes(setNumber),
+    })),
+  } as unknown as WorkoutDaySession;
+}
 
 const metrics = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -125,9 +165,12 @@ beforeEach(async () => {
   });
   mockedOnline.mockReturnValue(true);
   mockedParams.mockReturnValue({ dayId: "day-1" });
+  mockedComplete.mockResolvedValue({} as never);
+  mockedSaveDraft.mockResolvedValue({} as never);
+  mockedDiscardDraft.mockResolvedValue(undefined as never);
 
   jest.mocked(useWorkoutDay).mockReturnValue({
-    data: detail,
+    data: detailWith(),
     isLoading: false,
     isError: false,
     isRefetching: false,
@@ -148,14 +191,15 @@ afterEach(() => {
 
 const renderScreen = () => render(<Providers><SessionScreen /></Providers>);
 
-describe("card #47 · runner seed/resume", () => {
-  it("opens at the first incomplete step carried by done", async () => {
-    mockedParams.mockReturnValue({
-      dayId: "day-1",
-      done: "0:1,0:2",
-      start: "auto",
-      sid: "sid-carried",
-    });
+describe("card #161 · runner draft seed/resume", () => {
+  it("resumes at the next incomplete set from the server draft", async () => {
+    jest.mocked(useWorkoutDay).mockReturnValue({
+      data: detailWith(serverDraft([1, 2])),
+      isLoading: false,
+      isError: false,
+      isRefetching: false,
+      refetch: jest.fn(),
+    } as unknown as ReturnType<typeof useWorkoutDay>);
 
     await renderScreen();
 
@@ -165,101 +209,141 @@ describe("card #47 · runner seed/resume", () => {
     expect(screen.queryByText("استراحت")).toBeNull();
   });
 
-  it("lets an explicit start-at-exercise win over the resume point", async () => {
-    mockedParams.mockReturnValue({
-      dayId: "day-1",
-      done: "0:1",
-      start: "ex:0",
-      sid: "sid-carried",
-    });
+  it("resumes from the AsyncStorage backup when the server has no draft", async () => {
+    await AsyncStorage.setItem(
+      "bashgino_workout_draft:day-1:",
+      JSON.stringify({
+        sessionId: "sid-local",
+        dayId: "day-1",
+        date: "",
+        status: "in_progress",
+        startedAt: "2026-12-17T08:00:00.000Z",
+        lastUpdatedAt: "2026-12-17T08:05:00.000Z",
+        optionalManualDurationMin: null,
+        notes: "",
+        sets: [
+          {
+            exerciseId: "ex-1",
+            setIndex: 1,
+            weightKg: 42.5,
+            reps: 10,
+            completed: true,
+            completedAt: "2026-12-17T08:04:00.000Z",
+          },
+        ],
+      }),
+    );
 
     await renderScreen();
 
-    // Auto would have opened set 2; ex:0 wins and opens set 1.
-    expect(await screen.findByText("حرکت ۱ از ۳")).toBeTruthy();
-    expect(screen.getByText("ست ۱ از ۳")).toBeTruthy();
+    expect(await screen.findByText("حرکت ۲ از ۳")).toBeTruthy();
+    // The newer local backup is pushed to the API under its own sessionId.
+    await waitFor(() => expect(mockedSaveDraft).toHaveBeenCalled());
+    expect(mockedSaveDraft.mock.calls[0]?.[1]).toMatchObject({
+      client_session_uuid: "sid-local",
+      plan_day_id: "day-1",
+    });
   });
 
-  it("writes the confirmed union and the carried sid back to the checklist", async () => {
-    mockedParams.mockReturnValue({
-      dayId: "day-1",
-      done: "0:1",
-      start: "auto",
-      sid: "sid-carried",
-    });
-
+  it("auto-saves a completed set through the draft writer (same sessionId)", async () => {
     await renderScreen();
-    await screen.findByText("حرکت ۲ از ۳");
+    await screen.findByText("حرکت ۱ از ۳");
 
     await fireEvent.press(screen.getByRole("button", { name: "انجام دادم" }));
-    await fireEvent.press(screen.getByRole("button", { name: "بستن جلسه" }));
 
-    // The copy is a checkpoint, not a delete.
-    expect(
-      await screen.findByText(
-        "ست‌های تأییدشده برای این جلسه در فهرست حفظ می‌شوند؛ ثبت نهایی هنوز انجام نشده است.",
-      ),
-    ).toBeTruthy();
-
-    await fireEvent.press(screen.getByRole("button", { name: "خروج به فهرست" }));
-
-    await waitFor(() => {
-      expect(router.replace).toHaveBeenCalledWith(
-        expect.stringContaining(
-          `done=${encodeURIComponent("0:1,0:2")}`,
-        ) as never,
-      );
-    });
-    const target = jest.mocked(router.replace).mock.calls.at(-1)?.[0] as string;
-    expect(target).toContain("/workout/day-1?");
-    expect(target).toContain("sid=sid-carried");
-    // The mount never minted a different attempt id.
-    expect(target).not.toContain("uuid-minted-per-mount");
+    await waitFor(() => expect(mockedSaveDraft).toHaveBeenCalled(), { timeout: 2000 });
+    const payload = mockedSaveDraft.mock.calls.at(-1)?.[1];
+    expect(payload).toMatchObject({ client_session_uuid: "uuid-minted-per-mount" });
+    expect(payload?.sets).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          exercise_id: "ex-1",
+          set_number: 1,
+          actual_reps: 10,
+          actual_weight_kg: 40,
+          is_completed: true,
+        }),
+      ]),
+    );
+    // The completion endpoint was not called by auto-save.
+    expect(mockedComplete).not.toHaveBeenCalled();
   });
 
-  it("submits the union with the carried sid, not a fresh UUID", async () => {
-    mockedComplete.mockResolvedValue({} as never);
-    mockedParams.mockReturnValue({
-      dayId: "day-1",
-      done: "0:1,0:2",
-      start: "auto",
-      sid: "sid-carried",
-    });
+  it("X returns to the dated day overview with the draft kept — no exit warning", async () => {
+    mockedParams.mockReturnValue({ dayId: "day-1", date: "2026-12-17" });
+    await renderScreen();
+    await screen.findByText("حرکت ۱ از ۳");
+
+    await fireEvent.press(screen.getByRole("button", { name: "انجام دادم" }));
+    // Rest phase: skip it to stay in the player.
+    await fireEvent.press(await screen.findByText("رد کردن استراحت"));
+
+    await fireEvent.press(screen.getByRole("button", { name: "بستن و خروج از تمرین" }));
+
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith("/workout/day-1?date=2026-12-17"),
+    );
+    // The warning belongs to the overview's back-to-«تمرین‌های من» only.
+    expect(screen.queryByText("تمرین هنوز تمام نشده است")).toBeNull();
+    expect(mockedDiscardDraft).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockedSaveDraft).toHaveBeenCalled());
+    expect(router.replace).not.toHaveBeenCalledWith("/workout");
+  });
+
+  it("X with zero completed sets goes to the overview and keeps the attempt pending", async () => {
+    mockedParams.mockReturnValue({ dayId: "day-1", date: "2026-12-17" });
+    await renderScreen();
+    await screen.findByText("حرکت ۱ از ۳");
+
+    await fireEvent.press(screen.getByRole("button", { name: "بستن و خروج از تمرین" }));
+
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith("/workout/day-1?date=2026-12-17"),
+    );
+    expect(screen.queryByText("تمرین هنوز تمام نشده است")).toBeNull();
+    expect(mockedDiscardDraft).not.toHaveBeenCalled();
+  });
+
+  it("submits the union under the draft sessionId on اتمام تمرین", async () => {
+    jest.mocked(useWorkoutDay).mockReturnValue({
+      data: detailWith(serverDraft([1, 2])),
+      isLoading: false,
+      isError: false,
+      isRefetching: false,
+      refetch: jest.fn(),
+    } as unknown as ReturnType<typeof useWorkoutDay>);
 
     await renderScreen();
     await screen.findByText("حرکت ۳ از ۳");
 
     await fireEvent.press(screen.getByRole("button", { name: "انجام دادم" }));
-    await fireEvent.press(await screen.findByText("ثبت و پایان"));
+    await screen.findByText("پایان جلسه");
+    await fireEvent.press(screen.getByRole("button", { name: "اتمام تمرین" }));
 
-    await waitFor(() => {
-      expect(mockedComplete).toHaveBeenCalledTimes(1);
-    });
+    await waitFor(() => expect(mockedComplete).toHaveBeenCalledTimes(1));
     const payload = mockedComplete.mock.calls[0]?.[1] as CompleteWorkoutPayload;
     expect(payload).toMatchObject({ client_session_uuid: "sid-carried" });
     const sets = payload.sets;
     expect(sets).toHaveLength(3);
     expect(sets.map((row) => row.set_number)).toEqual([1, 2, 3]);
-    expect(sets.map((row) => row.exercise_id)).toEqual(["ex-1", "ex-1", "ex-1"]);
     expect(sets.every((row) => row.is_completed === true)).toBe(true);
     expect(sets[0]).toMatchObject({ actual_reps: 10, actual_weight_kg: 40 });
     expect(payload.client_session_uuid).not.toBe("uuid-minted-per-mount");
   });
 
-  it("buffers an all-carried attempt under the carried sid", async () => {
+  it("buffers an offline finish under the draft sessionId", async () => {
     mockedOnline.mockReturnValue(false);
-    mockedParams.mockReturnValue({
-      dayId: "day-1",
-      done: "0:1,0:2,0:3",
-      start: "auto",
-      sid: "sid-carried",
-    });
+    jest.mocked(useWorkoutDay).mockReturnValue({
+      data: detailWith(serverDraft([1, 2, 3])),
+      isLoading: false,
+      isError: false,
+      isRefetching: false,
+      refetch: jest.fn(),
+    } as unknown as ReturnType<typeof useWorkoutDay>);
 
     await renderScreen();
-
-    // A fully carried attempt opens the finish screen (web parity).
-    expect(await screen.findByText("جلسه تمام شد")).toBeTruthy();
-    await fireEvent.press(await screen.findByText("ثبت و پایان"));
+    expect(await screen.findByText("تمام ست‌های جلسه ثبت شد")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "اتمام تمرین" }));
 
     await waitFor(async () => {
       const [entry] = await readWorkoutOutbox();

@@ -32,6 +32,12 @@ export interface SessionSeed {
    * when every step is already complete the runner opens finish (web parity).
    */
   initialStepIndex?: number | null;
+  /** Per-step weights restored from a resumed draft (card #161). */
+  initialWeights?: Record<string, number> | null;
+  /** Per-step reps restored from a resumed draft (card #161). */
+  initialReps?: Record<string, number> | null;
+  /** Draft start timestamp — the session clock derives from this. */
+  startedAt?: string | null;
 }
 
 /**
@@ -48,7 +54,7 @@ export interface SessionSeed {
  */
 export function useSessionMachine(exercises: FlowExercise[], seed?: SessionSeed) {
   const initial = useMemo(() => {
-    const base = createSession(exercises);
+    const base = createSession(exercises, seed?.startedAt ?? undefined);
     if (!seed) return base;
 
     // Only steps the current prescription still has are seeded; a stale key
@@ -57,8 +63,22 @@ export function useSessionMachine(exercises: FlowExercise[], seed?: SessionSeed)
     for (const step of base.steps) {
       if (seed.initialCompleted?.[stepKey(step)]) completed[stepKey(step)] = true;
     }
-    const seeded: SessionState =
-      Object.keys(completed).length > 0 ? { ...base, completed } : base;
+    const reps: Record<string, number> = { ...base.reps };
+    for (const step of base.steps) {
+      const value = seed.initialReps?.[stepKey(step)];
+      if (typeof value === "number" && Number.isFinite(value)) reps[stepKey(step)] = value;
+    }
+    const weights: Record<string, number> = { ...base.weights };
+    for (const step of base.steps) {
+      const value = seed.initialWeights?.[stepKey(step)];
+      if (typeof value === "number" && Number.isFinite(value)) weights[stepKey(step)] = value;
+    }
+    const seeded: SessionState = {
+      ...base,
+      completed,
+      reps,
+      weights,
+    };
 
     const requested = seed.initialStepIndex;
     const requestedIndex =

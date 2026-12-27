@@ -1,19 +1,20 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { router, useLocalSearchParams } from "expo-router";
-import { ArrowRight, Plus, Save, Users } from "lucide-react-native";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { BackHandler, View } from "react-native";
+import { ArrowRight, Plus, Users } from "lucide-react-native";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { View } from "react-native";
 
 import { AppScreen } from "@/components/AppScreen";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/form";
 import { ErrorState, ProgressBar, SkeletonCard } from "@/components/ui/layout";
-import { Dialog, Sheet, useSnackbar } from "@/components/ui/overlay";
+import { Sheet, useSnackbar } from "@/components/ui/overlay";
 import { Badge, Card, EmptyState, MetaChip, SectionHeader } from "@/components/ui/surface";
 import { AppText } from "@/components/ui/text";
 import { NutritionMealCard } from "@/features/nutrition/NutritionMealCard";
 import { useNutritionMeals } from "@/features/nutrition/useNutritionMeals";
 import { useClients, useNutritionTemplate } from "@/hooks/queries";
+import { usePlanAutoSave } from "@/hooks/usePlanAutoSave";
 import { useRequireRole } from "@/hooks/useRequireRole";
 import * as api from "@/services/api/endpoints";
 import { qk } from "@/services/query";
@@ -21,6 +22,7 @@ import { useOrgId } from "@/store/session";
 import { useTheme } from "@/theme";
 import {
   MAX_MEALS,
+  assignmentDiff,
   hasMetaErrors,
   hydrateMeals,
   hydrateNutritionMeta,
@@ -34,19 +36,18 @@ import {
 /**
  * Reusable nutrition template editor.
  *
- * Functionally the same page as the web editor: metadata + targets, meals with
- * foods, assignment to athletes, and the same guard rails (a plan that has no
- * food anywhere cannot be assigned; unsaved changes ask before leaving; a
- * template created by someone else opens read-only).
+ * Same document contract as the web builder: meta + targets + `meals[]`. Content
+ * auto-saves to the server (debounced PATCH) once it validates; the trainee
+ * assignment stays an explicit action because it creates copies and notifies
+ * trainees. A template created by someone else opens read-only.
  */
 export default function NutritionTemplateEditorScreen() {
   useRequireRole(["COACH", "ORG_ADMIN"]);
 
   const theme = useTheme();
   const orgId = useOrgId();
-  const { id, new: isNewParam } = useLocalSearchParams<{ id: string; new?: string }>();
+  const { id } = useLocalSearchParams<{ id: string }>();
   const templateId = typeof id === "string" ? id : undefined;
-  const isNewPlan = isNewParam === "1";
   const { show } = useSnackbar();
   const queryClient = useQueryClient();
 
@@ -62,44 +63,80 @@ export default function NutritionTemplateEditorScreen() {
     fat: "",
   });
   const [metaOpen, setMetaOpen] = useState(false);
+  const [metaSheetError, setMetaSheetError] = useState<string | null>(null);
   const [assignOpen, setAssignOpen] = useState(false);
   const [assignees, setAssignees] = useState<string[]>([]);
   const [serverAssignees, setServerAssignees] = useState<string[]>([]);
-  const [leaveOpen, setLeaveOpen] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [assignBusy, setAssignBusy] = useState(false);
+  const assignBusyRef = useRef(false);
+  const [assignError, setAssignError] = useState<string | null>(null);
+  // The id whose server document is currently in `meta`/`meals`/`assignees`.
+  // A state (not a ref) because the auto-save hook has to render with the bit:
+  // a write may only start once this equals the route id.
+  const [hydratedId, setHydratedId] = useState<string | null>(null);
 
   const draft = useNutritionMeals([]);
-  // Hydrate once per loaded plan. A refetch (e.g. the one triggered by saving)
-  // must not copy the server document back over what the coach is typing.
-  const hydratedFor = useRef<string | null>(null);
+  const { setMeals: setDraftMeals } = draft;
 
-  const readOnly = query.data ? query.data.can_manage === false : false;
+  const readOnlySignal: boolean | null = query.data ? query.data.can_manage === false : null;
+  const readOnly = readOnlySignal === true;
 
-  // Hydrate once per load: re-running on every keystroke would fight the draft.
+  // Hydrate once per loaded plan: re-running on every keystroke would fight
+  // the draft (a save-triggered refetch must not copy the server document back).
   useEffect(() => {
     if (!query.data) return;
-    if (hydratedFor.current === query.data.id) return;
-    hydratedFor.current = query.data.id;
-    setMeta(hydrateNutritionMeta(query.data));
-    draft.setMeals(hydrateMeals(query.data.meals));
-    const ids = (query.data.assignments ?? [])
-      .filter((assignment) => assignment.is_active)
-      .map((assignment) => assignment.client_profile);
-    setAssignees(ids);
-    setServerAssignees(ids);
-    draft.setDirty(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query.data]);
-
-  // Android hardware back must run through the same unsaved-changes guard.
-  useEffect(() => {
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (!draft.dirty) return false;
-      setLeaveOpen(true);
-      return true;
+    if (hydratedId === query.data.id) return;
+    const template = query.data;
+    startTransition(() => {
+      setMeta(hydrateNutritionMeta(template));
+      setDraftMeals(hydrateMeals(template.meals));
+      const ids = (template.assignments ?? [])
+        .filter((assignment) => assignment.is_active !== false)
+        .map((assignment) => assignment.client_profile);
+      setAssignees(ids);
+      setServerAssignees(ids);
+      setHydratedId(template.id);
     });
-    return () => subscription.remove();
-  }, [draft.dirty]);
+  }, [query.data, hydratedId, setDraftMeals]);
+
+  // The exact PATCH body doubles as the dirty fingerprint: identical payloads
+  // mean the server already holds what the coach sees.
+  const payload = useMemo(
+    () => ({
+      name: meta.name.trim(),
+      description: meta.description.trim(),
+      ...nutritionTargetsFromMeta(meta),
+      meals: serializeMeals(draft.meals),
+    }),
+    [meta, draft.meals],
+  );
+  const payloadSignature = useMemo(() => JSON.stringify(payload), [payload]);
+  const metaValid = useMemo(() => !hasMetaErrors(validateNutritionMeta(meta)), [meta]);
+
+  const saveContent = useCallback(async () => {
+    if (!orgId || !templateId) return;
+    try {
+      await api.updateNutritionTemplate(orgId as string, templateId as string, payload);
+    } catch (error: unknown) {
+      const reason =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : "ذخیره تغییرات انجام نشد؛ دوباره تلاش کنید.";
+      throw new Error(reason);
+    }
+    void queryClient.invalidateQueries({ queryKey: ["nutrition-templates", orgId] });
+    void queryClient.invalidateQueries({ queryKey: qk.nutritionTemplate(orgId, templateId) });
+  }, [orgId, templateId, payload, queryClient]);
+
+  // No Save button and no local draft: edits persist to the server on their
+  // own once they validate.
+  const autoSave = usePlanAutoSave({
+    enabled: readOnlySignal === false && hydratedId !== null && hydratedId === templateId,
+    valid: metaValid,
+    signature: payloadSignature,
+    save: saveContent,
+  });
+  const { flush: flushAutoSave } = autoSave;
 
   const clientRows = useMemo(
     () =>
@@ -109,36 +146,55 @@ export default function NutritionTemplateEditorScreen() {
     [clients.data],
   );
 
-  const save = useMutation({
-    mutationFn: async () => {
-      const errors = validateNutritionMeta(meta);
-      if (hasMetaErrors(errors)) throw new Error(errors.name ?? "عنوان برنامه را وارد کنید.");
-      await api.updateNutritionTemplate(orgId as string, templateId as string, {
-        name: meta.name.trim(),
-        description: meta.description.trim(),
-        ...nutritionTargetsFromMeta(meta),
-        meals: serializeMeals(draft.meals),
+  /**
+   * The one explicit write left on the screen: reconciling who receives the
+   * plan. Content is flushed first so the copies sync the payload on screen.
+   */
+  const applyAssignment = async () => {
+    if (assignBusyRef.current) return;
+    setAssignError(null);
+    if (!draft.ready) {
+      setAssignError("برای تخصیص، ابتدا یک وعده با حداقل یک ماده غذایی اضافه کنید.");
+      return;
+    }
+    assignBusyRef.current = true;
+    setAssignBusy(true);
+    try {
+      if (!readOnly) {
+        const flushed = await flushAutoSave();
+        if (!flushed) {
+          setAssignError(
+            "پیش از تخصیص شاگردان، خطاهای برنامه را برطرف کنید تا محتوای ذخیره‌شده به‌روز باشد.",
+          );
+          return;
+        }
+      }
+      const before = assignmentDiff(serverAssignees, assignees);
+      await api.setNutritionTemplateAssignments(orgId as string, templateId as string, {
+        client_profile_ids: assignees,
       });
-      // Content saves are allowed on an incomplete plan; assignment is not.
-      if (draft.ready) {
-        await api.setNutritionTemplateAssignments(orgId as string, templateId as string, {
-          client_profile_ids: assignees,
-        });
-        setServerAssignees(assignees);
-      }
-    },
-    onSuccess: () => {
-      draft.setDirty(false);
-      void queryClient.invalidateQueries({ queryKey: ["nutrition-templates", orgId] });
+      setServerAssignees(assignees);
+      setAssignOpen(false);
       void queryClient.invalidateQueries({ queryKey: qk.nutritionTemplate(orgId, templateId ?? "") });
-      if (isNewPlan) {
-        router.replace(`/nutrition?saved=${encodeURIComponent(meta.name.trim())}` as never);
-        return;
-      }
-      show("برنامه تغذیه ذخیره شد.", "success");
-    },
-    onError: (error) => setSaveError(error instanceof Error ? error.message : "ذخیره انجام نشد."),
-  });
+      void queryClient.invalidateQueries({ queryKey: ["nutrition-templates", orgId] });
+      void queryClient.invalidateQueries({ queryKey: ["clients", orgId] });
+      show(
+        before.added.length || before.removed.length
+          ? "تخصیص شاگردان اعمال شد."
+          : "تخصیص شاگردان تغییری نداشت.",
+        "success",
+      );
+    } catch (error: unknown) {
+      const reason =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : "دوباره تلاش کنید.";
+      setAssignError(`اعمال تخصیص شاگردان انجام نشد: ${reason}`);
+    } finally {
+      assignBusyRef.current = false;
+      setAssignBusy(false);
+    }
+  };
 
   if (query.isLoading) {
     return (
@@ -158,6 +214,7 @@ export default function NutritionTemplateEditorScreen() {
   }
 
   const { totals } = draft;
+  const diff = assignmentDiff(serverAssignees, assignees);
 
   return (
     <AppScreen
@@ -165,28 +222,17 @@ export default function NutritionTemplateEditorScreen() {
       refreshing={query.isRefetching}
       onRefresh={() => void query.refetch()}
       contentContainerStyle={{ gap: theme.spacing.md }}
-      footer={
-        readOnly ? null : (
-          <Button
-            label="ذخیره برنامه"
-            size="lg"
-            icon={Save}
-            fullWidth
-            loading={save.isPending}
-            onPress={() => {
-              setSaveError(null);
-              save.mutate();
-            }}
-          />
-        )
-      }
     >
       <Button
         label="بازگشت"
         variant="ghost"
         size="sm"
         icon={ArrowRight}
-        onPress={() => (draft.dirty ? setLeaveOpen(true) : router.back())}
+        onPress={() => {
+          // The pending edit keeps its PATCH in flight while the screen pops.
+          void flushAutoSave();
+          router.back();
+        }}
         style={{ alignSelf: "flex-start" }}
       />
 
@@ -199,7 +245,6 @@ export default function NutritionTemplateEditorScreen() {
         </AppText>
         <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
           {draft.ready ? <Badge label="آماده تخصیص" tone="success" /> : <Badge label="ناقص" tone="warning" />}
-          {draft.dirty ? <Badge label="ذخیره نشده" tone="warning" /> : null}
           {readOnly ? <Badge label="فقط مشاهده" tone="neutral" /> : null}
           {query.data.is_public_to_org === false ? <Badge label="خصوصی" tone="neutral" /> : null}
         </View>
@@ -239,7 +284,10 @@ export default function NutritionTemplateEditorScreen() {
               variant="secondary"
               size="sm"
               icon={Users}
-              onPress={() => setAssignOpen(true)}
+              onPress={() => {
+                setAssignError(null);
+                setAssignOpen(true);
+              }}
             />
           </View>
         )}
@@ -295,22 +343,12 @@ export default function NutritionTemplateEditorScreen() {
         )}
       </View>
 
-      {saveError ? (
-        <Card
-          style={{
-            backgroundColor: theme.colors.errorSubtle,
-            borderColor: theme.colors.errorBorder,
-          }}
-        >
-          <AppText variant="caption" style={{ color: theme.colors.error }}>
-            {saveError}
-          </AppText>
-        </Card>
-      ) : null}
-
       <Sheet
         visible={metaOpen}
-        onClose={() => setMetaOpen(false)}
+        onClose={() => {
+          setMetaOpen(false);
+          setMetaSheetError(null);
+        }}
         title="اطلاعات برنامه"
         footer={
           <Button
@@ -319,16 +357,21 @@ export default function NutritionTemplateEditorScreen() {
             onPress={() => {
               const errors = validateNutritionMeta(meta);
               if (hasMetaErrors(errors)) {
-                setSaveError(errors.name ?? "مقادیر واردشده معتبر نیستند.");
+                setMetaSheetError(errors.name ?? "مقادیر واردشده معتبر نیستند.");
                 return;
               }
+              setMetaSheetError(null);
               setMetaOpen(false);
-              draft.markDirty();
             }}
           />
         }
       >
         <View style={{ gap: theme.spacing.sm }}>
+          {metaSheetError ? (
+            <AppText variant="caption" style={{ color: theme.colors.error }}>
+              {metaSheetError}
+            </AppText>
+          ) : null}
           <Input label="عنوان برنامه" required value={meta.name} onChangeText={(name) => setMeta({ ...meta, name })} />
           <Input
             label="توضیح"
@@ -384,27 +427,36 @@ export default function NutritionTemplateEditorScreen() {
 
       <Sheet
         visible={assignOpen}
-        onClose={() => setAssignOpen(false)}
+        onClose={() => {
+          if (!assignBusy) {
+            setAssignOpen(false);
+            setAssignError(null);
+          }
+        }}
         title="تخصیص برنامه"
         description={
           draft.ready
-            ? "با ذخیره، برای هر ورزشکار یک نسخه جداگانه ساخته می‌شود که تاریخچه و وضعیت خودش را دارد."
+            ? "برای هر ورزشکار یک نسخه جداگانه ساخته می‌شود که تاریخچه و وضعیت خودش را دارد."
             : "برای تخصیص، ابتدا حداقل یک وعده با یک ماده غذایی اضافه کنید."
         }
         footer={
           <Button
-            label="ثبت تخصیص"
+            label={assignBusy ? "در حال اعمال تخصیص…" : "اعمال تخصیص شاگردان"}
             fullWidth
-            disabled={!draft.ready || assignees.length === 0}
-            onPress={() => {
-              draft.markDirty();
-              setAssignOpen(false);
-              show("تخصیص با ذخیره برنامه اعمال می‌شود.");
-            }}
+            loading={assignBusy}
+            disabled={
+              !draft.ready || assignBusy || (diff.added.length === 0 && diff.removed.length === 0)
+            }
+            onPress={() => void applyAssignment()}
           />
         }
       >
         <View style={{ gap: 6 }}>
+          {assignError ? (
+            <AppText variant="caption" style={{ color: theme.colors.error }}>
+              {assignError}
+            </AppText>
+          ) : null}
           {clientRows.length === 0 ? (
             <AppText variant="caption" tone="muted">
               ورزشکاری در این فضا نیست.
@@ -438,21 +490,6 @@ export default function NutritionTemplateEditorScreen() {
           )}
         </View>
       </Sheet>
-
-      <Dialog
-        visible={leaveOpen}
-        title="تغییرات ذخیره نشده"
-        message="اگر خارج شوید، تغییرات ذخیره‌نشده از بین می‌رود."
-        confirmLabel="خروج بدون ذخیره"
-        cancelLabel="بمان"
-        destructive
-        onCancel={() => setLeaveOpen(false)}
-        onConfirm={() => {
-          setLeaveOpen(false);
-          draft.setDirty(false);
-          router.back();
-        }}
-      />
     </AppScreen>
   );
 }

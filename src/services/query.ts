@@ -44,6 +44,7 @@ export const qk = {
   trainingPlans: (orgId: string | null) => ["training-plans", orgId] as const,
   today: (orgId: string | null, date: string) => ["today", orgId, date] as const,
   schedule: (orgId: string | null) => ["schedule", orgId] as const,
+  adherence: (orgId: string | null) => ["adherence", orgId] as const,
   workoutDay: (orgId: string | null, id: string, date?: string) => ["workout-day", orgId, id, date ?? null] as const,
   sessions: (orgId: string | null) => ["sessions", orgId] as const,
   exercises: (orgId: string | null, q: string) => ["exercises", orgId, q] as const,

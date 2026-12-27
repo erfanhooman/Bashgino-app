@@ -151,6 +151,13 @@ export interface ClientProfile {
    * `started_at` for imported rows without one); null when never completed.
    */
   last_workout_completed_at: string | null;
+  /** Card #168 — current ACTIVE plan, used by the assignment warning. */
+  active_plan?: { id: string; name: string } | null;
+  age?: number | null;
+  height_cm?: number | null;
+  weight_kg?: number | null;
+  injury_history?: string | null;
+  goal?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -305,13 +312,15 @@ export interface ExerciseDetail {
 
 // ── Training plans ──────────────────────────────────────────────────────────
 
-export type PlanStatus = "DRAFT" | "ACTIVE" | "ARCHIVED";
-export type ScheduleMode = "WEEKLY" | "EXACT" | "FLEXIBLE";
+export type PlanStatus = "DRAFT" | "ACTIVE" | "ARCHIVED" | "SUPERSEDED";
+export type ScheduleMode = "WEEKLY" | "FLEXIBLE";
 
 export interface TrainingPlanExercise {
   id: string;
   exercise: string;
   exercise_name: string;
+  /** Persian exercise name (fa translation); null → fall back to `exercise_name`. */
+  exercise_name_fa?: string | null;
   alternative_exercise: string | null;
   order_index: number;
   target_sets: number;
@@ -322,6 +331,8 @@ export interface TrainingPlanExercise {
   target_reps_per_set?: number[] | null;
   /** Opaque superset link shared by back-to-back rows; null/absent = solo. */
   superset_group?: string | null;
+  target_duration_list?: number[] | null;
+  target_duration_per_set?: number[] | null;
   target_duration_seconds: number | null;
   target_weight_kg: number | null;
   previous_actual_weight_kg?: number | null;
@@ -338,7 +349,6 @@ export interface TrainingPlanDay {
   description: string | null;
   order_index: number;
   weekday: number | null;
-  scheduled_date: string | null;
   exercises: TrainingPlanExercise[];
 }
 
@@ -347,8 +357,9 @@ export interface PlanSummaryDay {
   day_number: number;
   name: string;
   weekday: number | null;
-  scheduled_date: string | null;
   exercise_count: number;
+  set_count?: number;
+  estimated_duration_minutes?: number;
 }
 
 export interface PlanSummary {
@@ -391,7 +402,6 @@ export type TodayReason =
   | "SCHEDULED"
   | "REST_DAY"
   | "BEFORE_START"
-  | "PLAN_FINISHED"
   | "NO_PLAN"
   | "NO_DAYS";
 
@@ -407,10 +417,14 @@ export interface TodayWorkout {
 }
 
 export interface ScheduleOccurrence {
-  date: string;
-  weekday: number;
+  /** `null` on a dateless FLEXIBLE day — never assume a date. */
+  date: string | null;
+  weekday: number | null;
   is_today: boolean;
-  status: "SCHEDULED" | "COMPLETED";
+  /** FLEXIBLE only: the day the coach's timing (or order) suggests. */
+  suggested?: boolean;
+  /** IN_PROGRESS = a live draft exists for this occurrence (card #161). */
+  status: "SCHEDULED" | "IN_PROGRESS" | "COMPLETED";
   day: {
     id: string;
     name: string;
@@ -418,7 +432,20 @@ export interface ScheduleOccurrence {
     weekday: number | null;
     exercise_count: number;
     set_count: number;
+    estimated_duration_minutes?: number;
   };
+}
+
+/** A live unfinished workout of the active plan (card #163) — hub «در جریان». */
+export interface InProgressWorkout {
+  client_session_uuid: string | null;
+  /** Local date of the draft's started_at — feeds the day overview `?date=`. */
+  date: string;
+  weekday: number | null;
+  started_at: string;
+  updated_at: string | null;
+  completed_sets: number;
+  day: ScheduleOccurrence["day"];
 }
 
 export interface WorkoutSchedule {
@@ -426,13 +453,48 @@ export interface WorkoutSchedule {
   to: string | null;
   plan: PlanSummary | null;
   occurrences: ScheduleOccurrence[];
+  /** Live drafts of the active plan across dates (card #163). */
+  in_progress?: InProgressWorkout[];
+}
+
+/** `GET /training-plans/adherence/` — trailing-window schedule adherence. */
+export interface PlanAdherence {
+  from: string;
+  to: string;
+  plan: { id: string; name: string; schedule_mode: ScheduleMode } | null;
+  /** Weekly plans only; a free program has no calendar. */
+  available: boolean;
+  scheduled: number;
+  completed: number;
+  percent: number | null;
+}
+
+/**
+ * The compact session payload `GET /training-plans/days/<id>/` returns: a
+ * COMPLETED history row, or the live IN_PROGRESS draft to resume (card #161).
+ */
+export interface WorkoutDaySession {
+  id: string;
+  client_session_uuid?: string | null;
+  status: WorkoutSessionStatus;
+  started_at: string | null;
+  completed_at: string | null;
+  updated_at?: string | null;
+  duration_minutes: number | null;
+  client_notes: string | null;
+  set_count: number;
+  completed_set_count: number;
+  /** The day endpoint includes the attempt's set rows; pack copies may omit them. */
+  sets?: WorkoutLogSet[];
 }
 
 /** `GET /training-plans/days/<id>/` — the overview before starting a session. */
 export interface WorkoutDayDetail {
+  date?: string;
+  weekday?: number;
   plan: PlanSummary;
   day: TrainingPlanDay;
-  session: WorkoutSessionSummary | null;
+  session: WorkoutDaySession | null;
   [key: string]: unknown;
 }
 
@@ -461,12 +523,16 @@ export interface WorkoutSessionSummary {
   duration_minutes: number | null;
   duration_seconds: number | null;
   total_volume_kg: number | null;
+  /** The performed set rows (card #164) — what was actually lifted/repped. */
+  sets?: WorkoutLogSet[];
 }
 
 export interface WorkoutLogSet {
   id?: string;
   exercise: string;
   exercise_name?: string;
+  /** Stored name snapshot — names the set even after the plan changes (#164). */
+  exercise_name_snapshot?: string | null;
   set_number: number;
   actual_reps: number | null;
   actual_weight_kg: number | null;
@@ -500,6 +566,23 @@ export interface CompleteWorkoutPayload {
   }>;
 }
 
+/** Body of `PUT /workout-sessions/draft/` (card #161). */
+export interface WorkoutDraftPayload {
+  client_session_uuid: string;
+  plan_day_id?: string | null;
+  started_at: string;
+  duration_minutes?: number | null;
+  client_notes?: string;
+  sets: Array<{
+    exercise_id: string;
+    set_number: number;
+    actual_reps?: number | null;
+    actual_weight_kg?: number | null;
+    actual_duration_seconds?: number | null;
+    is_completed: boolean;
+  }>;
+}
+
 /**
  * Body of `PATCH /workout-sessions/<uuid>/` (card #51). Only the manual
  * duration is writable; `null` clears it so the length derives from the
@@ -515,7 +598,6 @@ export interface PlanTemplateDay {
   key?: string;
   name: string;
   week_day?: number | null;
-  scheduled_date?: string | null;
   exercises: Array<{
     exercise_id: string;
     name?: string;

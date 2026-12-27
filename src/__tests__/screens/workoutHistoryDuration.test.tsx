@@ -15,7 +15,11 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import WorkoutHistoryScreen from "@/app/workout/history";
 import { SnackbarProvider } from "@/components/ui/overlay";
 import { ApiError } from "@/services/api/client";
-import { getWorkoutSessions, updateWorkoutSession } from "@/services/api/endpoints";
+import {
+  getPlanAdherence,
+  getWorkoutSessions,
+  updateWorkoutSession,
+} from "@/services/api/endpoints";
 import { ThemeProvider } from "@/theme";
 import type { WorkoutSessionSummary } from "@bashgino/types";
 
@@ -28,10 +32,12 @@ jest.mock("@/store/session", () => ({ useOrgId: () => "org-1" }));
 jest.mock("@/services/api/endpoints", () => ({
   getWorkoutSessions: jest.fn(),
   updateWorkoutSession: jest.fn(),
+  getPlanAdherence: jest.fn(),
 }));
 
 const mockedList = jest.mocked(getWorkoutSessions);
 const mockedPatch = jest.mocked(updateWorkoutSession);
+const mockedAdherence = jest.mocked(getPlanAdherence);
 
 function session(
   id: string,
@@ -79,6 +85,15 @@ function Providers({ children }: { children: ReactNode }) {
 beforeEach(() => {
   jest.clearAllMocks();
   onlineManager.setOnline(true);
+  mockedAdherence.mockResolvedValue({
+    from: "2026-11-17",
+    to: "2026-12-16",
+    plan: null,
+    available: false,
+    scheduled: 0,
+    completed: 0,
+    percent: null,
+  });
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false, gcTime: 0 } },
   });
@@ -102,12 +117,73 @@ async function renderHistory(rows: WorkoutSessionSummary[]) {
   await waitFor(() => expect(mockedList).toHaveBeenCalled());
 }
 
+describe("card #164 · performed-set breakdown", () => {
+  it("expands a session's exercises and sets with their actual numbers", async () => {
+    await renderHistory([
+      session("sess-report", {
+        plan_day_name: "روز سینه",
+        completed_set_count: 2,
+        set_count: 3,
+        sets: [
+          {
+            id: "set-1",
+            exercise: "ex-1",
+            exercise_name_snapshot: "پرس سینه هالتر",
+            set_number: 1,
+            actual_reps: 10,
+            actual_weight_kg: 42.5,
+            actual_rpe: null,
+            actual_duration_seconds: null,
+            is_completed: true,
+          },
+          {
+            id: "set-2",
+            exercise: "ex-1",
+            exercise_name_snapshot: "پرس سینه هالتر",
+            set_number: 2,
+            actual_reps: 8,
+            actual_weight_kg: 42.5,
+            actual_rpe: null,
+            actual_duration_seconds: null,
+            is_completed: true,
+          },
+          {
+            id: "set-3",
+            exercise: "ex-2",
+            exercise_name_snapshot: "فلای سیم‌کش",
+            set_number: 1,
+            actual_reps: null,
+            actual_weight_kg: null,
+            actual_rpe: null,
+            actual_duration_seconds: null,
+            is_completed: false,
+          },
+        ],
+      }),
+    ]);
+
+    const toggle = await screen.findByLabelText("جزئیات ست‌های روز سینه");
+    // Collapsed by default — the row stays compact.
+    expect(screen.queryByText("پرس سینه هالتر")).toBeNull();
+
+    await fireEvent.press(toggle);
+
+    expect(await screen.findByText("پرس سینه هالتر")).toBeTruthy();
+    expect(screen.getByText("فلای سیم‌کش")).toBeTruthy();
+    expect(screen.getByText("۴۲٫۵ کیلو × ۱۰ تکرار")).toBeTruthy();
+    expect(screen.getByText("۴۲٫۵ کیلو × ۸ تکرار")).toBeTruthy();
+    expect(screen.getByText("انجام نشد")).toBeTruthy();
+    expect(screen.getByText("۲ از ۲ ست")).toBeTruthy();
+    expect(screen.getByText("۰ از ۱ ست")).toBeTruthy();
+  });
+});
+
 describe("card #51 · workout history duration", () => {
   it("renders an em-dash for an unknown length, never ۰", async () => {
     await renderHistory([session("sess-null")]);
 
     // The total tile shows "—"; the row shows "۳ ست · —" (not "۰ دقیقه").
-    await waitFor(() => expect(screen.getByText("—")).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(1));
     expect(screen.getByText(/ست · —/)).toBeTruthy();
     expect(screen.queryByText(/دقیقه/)).toBeNull();
   });
