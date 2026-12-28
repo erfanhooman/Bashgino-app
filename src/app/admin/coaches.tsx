@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
 import { router } from "expo-router";
-import { Copy, Plus, Search, Send, ShieldCheck, UserCog, UserPlus } from "lucide-react-native";
+import { Ban, Copy, Plus, Search, Send, ShieldCheck, Trash2, UserCog, UserPlus } from "lucide-react-native";
 import { useMemo, useState } from "react";
 import { View } from "react-native";
 
@@ -9,7 +9,7 @@ import { AppScreen } from "@/components/AppScreen";
 import { Button } from "@/components/ui/button";
 import { FieldError, Input } from "@/components/ui/form";
 import { ErrorState, SkeletonCard } from "@/components/ui/layout";
-import { Sheet, useSnackbar } from "@/components/ui/overlay";
+import { Dialog, Sheet, useSnackbar } from "@/components/ui/overlay";
 import { Avatar, Badge, Card, EmptyState } from "@/components/ui/surface";
 import { AppText, ltrIsolate } from "@/components/ui/text";
 import { useOrgCoaches } from "@/hooks/queries";
@@ -20,6 +20,10 @@ import { useOrgId } from "@/store/session";
 import { useTheme } from "@/theme";
 import { formatJalaliDate, toAsciiDigits, toPersianDigits } from "@bashgino/domain";
 import type { Invitation } from "@bashgino/types";
+
+type MemberAction =
+  | { kind: "revoke"; token: string }
+  | { kind: "suspend" | "unsuspend" | "remove"; membershipId: string; name: string };
 
 /** Coaching staff roster & invite management. */
 export default function AdminCoachesScreen() {
@@ -44,6 +48,7 @@ export default function AdminCoachesScreen() {
   const [invitePhone, setInvitePhone] = useState("");
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [resendingToken, setResendingToken] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<MemberAction | null>(null);
 
   const rows = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -87,6 +92,40 @@ export default function AdminCoachesScreen() {
     onError: (err) => {
       setInviteError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : "ارسال دعوت انجام نشد.");
     },
+  });
+
+  // One confirm dialog covers all four membership actions; the server enforces
+  // who may act (an admin, never on themselves or on another org admin).
+  const act = useMutation({
+    mutationFn: async (action: MemberAction) => {
+      if (action.kind === "revoke") {
+        return api.revokeInvitation(orgId as string, action.token);
+      }
+      if (action.kind === "remove") {
+        return api.removeOrganizationMember(orgId as string, action.membershipId);
+      }
+      return api.suspendOrganizationMember(
+        orgId as string,
+        action.membershipId,
+        action.kind === "suspend",
+      );
+    },
+    onSuccess: (_res, action) => {
+      void queryClient.invalidateQueries({ queryKey: ["org-coaches", orgId] });
+      void queryClient.invalidateQueries({ queryKey: ["coach-invitations", orgId] });
+      setConfirmAction(null);
+      show(
+        action.kind === "revoke"
+          ? "دعوت‌نامه لغو شد."
+          : action.kind === "remove"
+            ? "عضو از باشگاه حذف شد."
+            : action.kind === "suspend"
+              ? "عضو تعلیق شد."
+              : "تعلیق عضو برداشته شد.",
+        "success",
+      );
+    },
+    onError: (err) => show(err instanceof Error ? err.message : "انجام نشد.", "error"),
   });
 
   return (
@@ -203,6 +242,13 @@ export default function AdminCoachesScreen() {
                     />
                   </View>
                 </View>
+                <Button
+                  label="لغو دعوت"
+                  size="sm"
+                  variant="outline"
+                  icon={Trash2}
+                  onPress={() => setConfirmAction({ kind: "revoke", token: invitation.token })}
+                />
               </Card>
             );
           })}
@@ -249,6 +295,13 @@ export default function AdminCoachesScreen() {
                 ) : (
                   <Badge label="مربی" tone="neutral" />
                 )}
+                {coach.is_suspended ? (
+                  <Badge
+                    label="تعلیق‌شده"
+                    tone="warning"
+                    icon={<Ban size={12} color={theme.colors.warning} strokeWidth={2} />}
+                  />
+                ) : null}
               </View>
               <View
                 style={{
@@ -264,6 +317,37 @@ export default function AdminCoachesScreen() {
                 <Metric label="برنامه فعال" value={toPersianDigits(coach.active_plans)} />
                 <Metric label="عضویت" value={formatJalaliDate(coach.joined_at, { format: "medium" })} />
               </View>
+              {coach.role !== "ORG_ADMIN" ? (
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  <Button
+                    label={coach.is_suspended ? "رفع تعلیق" : "تعلیق عضو"}
+                    size="sm"
+                    variant="secondary"
+                    style={{ flex: 1 }}
+                    onPress={() =>
+                      setConfirmAction({
+                        kind: coach.is_suspended ? "unsuspend" : "suspend",
+                        membershipId: coach.membership_id,
+                        name: coach.full_name,
+                      })
+                    }
+                  />
+                  <Button
+                    label="حذف از باشگاه"
+                    size="sm"
+                    variant="outline"
+                    icon={Trash2}
+                    style={{ flex: 1 }}
+                    onPress={() =>
+                      setConfirmAction({
+                        kind: "remove",
+                        membershipId: coach.membership_id,
+                        name: coach.full_name,
+                      })
+                    }
+                  />
+                </View>
+              ) : null}
             </Card>
           ))}
         </View>
@@ -297,6 +381,47 @@ export default function AdminCoachesScreen() {
           <FieldError message={inviteError} />
         </View>
       </Sheet>
+
+      <Dialog
+        visible={Boolean(confirmAction)}
+        title={
+          confirmAction?.kind === "revoke"
+            ? "لغو دعوت‌نامه؟"
+            : confirmAction?.kind === "remove"
+              ? "حذف عضو از باشگاه؟"
+              : confirmAction?.kind === "suspend"
+                ? "تعلیق این عضو؟"
+                : "رفع تعلیق این عضو؟"
+        }
+        message={
+          confirmAction?.kind === "revoke"
+            ? "لینک این دعوت‌نامه از کار می‌افتد و از فهرست «در انتظار پاسخ» حذف می‌شود."
+            : confirmAction?.kind === "remove"
+              ? `«${confirmAction.name}» از باشگاه حذف می‌شود و دسترسی‌اش قطع می‌شود. اطلاعاتش پاک نمی‌شود و با دعوت تازه برمی‌گردد.`
+              : confirmAction?.kind === "suspend"
+                ? `«${confirmAction.name}» تا رفع تعلیق نمی‌تواند وارد این باشگاه شود یا در آن کاری انجام دهد.`
+                : confirmAction?.name
+                  ? `«${confirmAction.name}» دوباره به این باشگاه دسترسی پیدا می‌کند.`
+                  : undefined
+        }
+        confirmLabel={
+          confirmAction?.kind === "revoke"
+            ? "لغو دعوت"
+            : confirmAction?.kind === "remove"
+              ? "حذف از باشگاه"
+              : confirmAction?.kind === "suspend"
+                ? "تعلیق"
+                : "رفع تعلیق"
+        }
+        destructive={confirmAction?.kind === "remove" || confirmAction?.kind === "revoke"}
+        busy={act.isPending}
+        onCancel={() => {
+          if (!act.isPending) setConfirmAction(null);
+        }}
+        onConfirm={() => {
+          if (confirmAction) act.mutate(confirmAction);
+        }}
+      />
     </AppScreen>
   );
 }

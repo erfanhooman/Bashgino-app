@@ -109,6 +109,8 @@ export interface OrgCoach {
   joined_at: string;
   client_count: number;
   active_plans: number;
+  is_suspended?: boolean;
+  suspended_at?: string | null;
 }
 
 // ── Roster ──────────────────────────────────────────────────────────────────
@@ -153,6 +155,9 @@ export interface ClientProfile {
   last_workout_completed_at: string | null;
   /** Card #168 — current ACTIVE plan, used by the assignment warning. */
   active_plan?: { id: string; name: string } | null;
+  /** Membership row backing this profile (target of suspend / remove actions). */
+  membership_id?: string;
+  is_suspended?: boolean;
   age?: number | null;
   height_cm?: number | null;
   weight_kg?: number | null;

@@ -232,6 +232,33 @@ export function resendInvitation(orgId: string, token: string) {
   return apiRequest<{ sms_sent?: boolean }>(`${V1}/invitations/${token}/resend/`, { method: "POST", orgId });
 }
 
+/** Cancel a pending invitation (PENDING → REVOKED; the link stops working). */
+export function revokeInvitation(orgId: string, token: string) {
+  return apiRequest(`${V1}/invitations/${token}/revoke/`, {
+    method: "POST",
+    orgId,
+    body: {},
+  });
+}
+
+/** Suspend or restore one coach/trainee membership in this space. */
+export function suspendOrganizationMember(orgId: string, membershipId: string, suspended: boolean) {
+  return apiRequest(`${V1}/organizations/members/${membershipId}/suspend/`, {
+    method: "POST",
+    orgId,
+    body: { suspended },
+  });
+}
+
+/** Remove a coach/trainee from the space (soft delete; rejoining restores). */
+export function removeOrganizationMember(orgId: string, membershipId: string) {
+  return apiRequest(`${V1}/organizations/members/${membershipId}/remove/`, {
+    method: "POST",
+    orgId,
+    body: {},
+  });
+}
+
 // ── Exercise catalogue ──────────────────────────────────────────────────────
 
 export function getExercises(params: {
