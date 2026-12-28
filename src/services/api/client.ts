@@ -15,6 +15,7 @@
 import Constants from "expo-constants";
 import * as SecureStore from "expo-secure-store";
 
+import { appVersionHeaders } from "@/services/appUpdate/version";
 import type { ApiErrorBody } from "@bashgino/types";
 
 const FALLBACK_BASE = "http://10.0.2.2:8888";
@@ -67,6 +68,17 @@ let onSessionExpired: SessionExpiredHandler | null = null;
 
 export function setSessionExpiredHandler(handler: SessionExpiredHandler | null): void {
   onSessionExpired = handler;
+}
+
+/**
+ * Called on any `426 Upgrade Required` response (ADR-020). The app update store
+ * turns it into the blocking update screen; the transport only reports it.
+ */
+type UpdateRequiredHandler = (body: unknown) => void;
+let onUpdateRequired: UpdateRequiredHandler | null = null;
+
+export function setUpdateRequiredHandler(handler: UpdateRequiredHandler | null): void {
+  onUpdateRequired = handler;
 }
 
 export async function loadTokens(): Promise<TokenState> {
@@ -146,6 +158,9 @@ export async function refreshSession(): Promise<boolean> {
           "Content-Type": "application/json",
           Accept: "application/json",
           "X-Auth-Transport": "bearer",
+          // Refresh is still a native request: without the version headers an
+          // outdated build could rotate its session and keep browsing.
+          ...appVersionHeaders(),
         },
         body: JSON.stringify({ refresh: tokens.refresh }),
       });
@@ -224,6 +239,9 @@ async function rawRequest(path: string, options: RequestOptions, authorization: 
     // body when the client asks for bearer) — the app then looks signed in until
     // it restarts and the in-memory cookie jar is gone.
     "X-Auth-Transport": "bearer",
+    // Identifies the build so the server can retire an outdated one (426) and
+    // count active versions. Absent headers look like the web PWA — never gated.
+    ...appVersionHeaders(),
   };
   if (options.body !== undefined && !(options.body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
@@ -281,6 +299,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   if (!response.ok) {
+    if (response.status === 426) onUpdateRequired?.(parsed);
     const body = (parsed ?? {}) as ApiErrorBody;
     throw new ApiError(
       messageFromBody(parsed, response.status),

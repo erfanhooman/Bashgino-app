@@ -1,5 +1,5 @@
 import { router } from "expo-router";
-import { Building2, LogOut, Moon, Smartphone, Sun } from "lucide-react-native";
+import { Building2, LogOut, Moon, RefreshCw, Smartphone, Sun } from "lucide-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -10,6 +10,8 @@ import { Dialog } from "@/components/ui/overlay";
 import { Avatar, Badge, Card, Divider, SectionHeader } from "@/components/ui/surface";
 import { SegmentedTabs } from "@/components/ui/tabs";
 import { AppText, ltrIsolate } from "@/components/ui/text";
+import { installedAppVersion } from "@/services/appUpdate/version";
+import { useAppUpdate } from "@/store/appUpdate";
 import { useSession } from "@/store/session";
 import { useTheme, useThemeMode, type ThemeMode } from "@/theme";
 
@@ -28,7 +30,9 @@ export default function SettingsScreen() {
   const activeOrg = useSession((state) => state.activeOrg);
   const setActiveOrg = useSession((state) => state.setActiveOrg);
   const logout = useSession((state) => state.logout);
+  const refreshUpdate = useAppUpdate((state) => state.refresh);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const installed = installedAppVersion();
 
   return (
     <AppScreen
@@ -120,8 +124,20 @@ export default function SettingsScreen() {
       <Card style={{ gap: 10 }}>
         <SectionHeader title="درباره" />
         <AppText variant="caption" tone="secondary">
-          باشگینو — سامانه هوشمند مدیریت و تمرین ورزشی. نسخه اپلیکیشن ۱.۰.۰
+          باشگینو — سامانه هوشمند مدیریت و تمرین ورزشی.
         </AppText>
+        <AppText variant="caption" tone="secondary" numeric>
+          نسخه اپلیکیشن {installed.version}
+          {installed.versionCode > 0 ? ` (کد ${installed.versionCode})` : ""}
+        </AppText>
+        <Button
+          label="بررسی بروزرسانی"
+          variant="secondary"
+          size="sm"
+          icon={RefreshCw}
+          onPress={() => void refreshUpdate()}
+          style={{ alignSelf: "flex-start" }}
+        />
         <Brand size={30} tagline="نسخه اندروید" />
       </Card>
 

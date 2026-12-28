@@ -10,6 +10,13 @@ jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
 );
 
+/**
+ * Safe-area insets come from a native provider on device; in Jest the library's
+ * own mock supplies zero insets through a default export (so it has to be
+ * unwrapped — otherwise `useSafeAreaInsets` is undefined).
+ */
+jest.mock("react-native-safe-area-context", () => require("react-native-safe-area-context/jest/mock").default);
+
 jest.mock("expo-secure-store", () => ({
   getItemAsync: jest.fn(async () => null),
   setItemAsync: jest.fn(async () => undefined),

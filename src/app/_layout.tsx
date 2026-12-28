@@ -6,6 +6,7 @@ import { useEffect } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { AppUpdateGate } from "@/components/appUpdate/AppUpdateGate";
 import { SnackbarProvider } from "@/components/ui/overlay";
 import { queryClient } from "@/services/query";
 import { useSession } from "@/store/session";
@@ -77,7 +78,11 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <ThemeProvider>
             <SnackbarProvider>
-              <RootNavigator />
+              {/* The update gate wraps the navigator: a blocked build never
+                  mounts the tabs or the auth flow (ADR-020). */}
+              <AppUpdateGate>
+                <RootNavigator />
+              </AppUpdateGate>
             </SnackbarProvider>
           </ThemeProvider>
         </QueryClientProvider>

@@ -664,6 +664,19 @@ export function submitPhotoFeedback(orgId: string, photoId: string, payload: unk
  * assembled from `{uri, name, type}` — `apiRequest` passes FormData through
  * untouched so the runtime can set the boundary.
  */
+// ── App release policy ──────────────────────────────────────────────────────
+
+/**
+ * Anonymous release policy + store links (`GET /api/v1/app/config/`).
+ *
+ * The only endpoint the update gate may call before the build is trusted: the
+ * server exempts it from the 426 gate, so a blocked app can always learn how to
+ * update itself.
+ */
+export function getAppConfig(platform = "android"): Promise<unknown> {
+  return apiRequest(`${V1}/app/config/?platform=${encodeURIComponent(platform)}`, { anonymous: true });
+}
+
 export function uploadAvatar(uri: string, mimeType = "image/jpeg") {
   const extension = mimeType.split("/")[1] ?? "jpg";
   const form = new FormData();

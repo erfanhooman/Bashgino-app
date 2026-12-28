@@ -271,6 +271,33 @@ export ANDROID_HOME=/path/to/android-sdk
 ```
 
 
+
+## Forced update gate (release policy)
+
+The server owns the release policy so an old build can be retired without
+shipping a new APK (ADR-020 in the `Bashgino` repo; runbook in
+[`docs/android/release-runbook.md`](release-runbook.md)):
+
+- Every request sends `X-App-Version`, `X-App-Version-Code` and
+  `X-App-Platform` (`src/services/appUpdate/version.ts`, via `expo-application`
+  with an `expo-constants` fallback — including the token-refresh call).
+- `GET /api/v1/app/config/` (anonymous, cacheable) returns the platform policy
+  + store links (Cafe Bazaar, Myket and a direct `/download/android` link). The
+  app fetches it at boot and on every foreground, caches it in AsyncStorage and
+  fails open to the cache (or "up to date") when the API is unreachable.
+- Below `min_supported_version(_code)` — or on any `426 APP_UPDATE_REQUIRED`
+  response — `AppUpdateGate` (`src/components/appUpdate/AppUpdateGate.tsx`)
+  replaces the navigator with a blocking update screen (direct download +
+  Bazaar/Myket buttons, retry). Between the floor and `latest_version` it shows
+  a dismissible banner (once per `versionCode`).
+- Settings shows the installed version and a «بررسی بروزرسانی» button.
+
+`npm run verify` covers the rules, headers, 426 interception, cache/fail-open,
+dismissal, store-link fallback and both gate states
+(`src/__tests__/services/appUpdate.test.ts`,
+`src/__tests__/screens/appUpdateGate.test.tsx`).
+
+
 ## Verification
 
 Run on 2026-11-07 against the local stack (`docker compose` backend on :8888,
