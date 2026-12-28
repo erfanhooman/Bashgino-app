@@ -245,6 +245,10 @@ jobs:
           mkdir -p out
           cp "$apk" "out/bashgino-${VERSION}.apk"
           cp "$aab" "out/bashgino-${VERSION}.aab"
+          # Stable alias: the landing's permanent download URL
+          # (…/releases/latest/download/bashgino-android.apk) resolves to this
+          # asset, so every new tag updates the website button by itself.
+          cp "$apk" "out/bashgino-android.apk"
           ls -lh out
 
       - name: Upload build artefacts
@@ -264,6 +268,7 @@ jobs:
           files: |
             out/bashgino-${{ steps.version.outputs.semver }}.apk
             out/bashgino-${{ steps.version.outputs.semver }}.aab
+            out/bashgino-android.apk
           body: |
             ## Bashgino Android ${{ steps.version.outputs.semver }}
 
@@ -273,6 +278,7 @@ jobs:
             | --- | --- |
             | `bashgino-${{ steps.version.outputs.semver }}.apk` | direct install / internal distribution |
             | `bashgino-${{ steps.version.outputs.semver }}.aab` | marketplace upload (manual) |
+            | `bashgino-android.apk` | stable alias of the APK — the website's Android download button points here |
 
             **Marketplace submission is manual** — nothing is published to Google Play,
             Myket or Bazaar by this pipeline.
