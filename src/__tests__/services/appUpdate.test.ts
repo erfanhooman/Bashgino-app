@@ -283,6 +283,7 @@ describe("native version headers", () => {
     const fetchMock = jest.fn(async () => ({
       ok: false,
       status: 426,
+      headers: { get: () => null },
       text: async () =>
         JSON.stringify({
           error: { code: "APP_UPDATE_REQUIRED", message_fa: "به‌روزرسانی لازم است", min_supported_version_code: 10200 },

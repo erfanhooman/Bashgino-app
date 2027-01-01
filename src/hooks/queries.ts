@@ -5,13 +5,14 @@
  * store inside, so a screen can pass a coach's own org id (the admin roster
  * does) and the cache key stays honest.
  */
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import type {
-  AppNotification,
   ClientDetail,
   ClientProfile,
   DashboardSummary,
+  NotificationPage,
+  PlanAdherence,
   PlanTemplate,
   TodayWorkout,
   TrainingPlan,
@@ -25,22 +26,45 @@ import type {
 } from "@bashgino/types";
 
 
+import { PLAN_SCHEDULE_WINDOW_DAYS } from "@bashgino/domain";
+
 import * as api from "@/services/api/endpoints";
 import { qk } from "@/services/query";
 
-export function useDashboardSummary(orgId: string | null) {
+/**
+ * Optional polling for the coach desk (card #52). The backend transport is
+ * pull-only, so freshness is a 45s interval while the desk is focused plus
+ * pull-to-refresh — never a socket.
+ *
+ * `staleTime` is stated explicitly (the global default is the same 30s) so the
+ * activity contract survives a future change to the global policy: a coach
+ * surface remembers a response for 30 seconds, and pull-to-refresh invalidates
+ * the three keys through `invalidateCoachActivity`.
+ */
+export interface CoachActivityQueryOptions {
+  refetchInterval?: number | false;
+}
+
+export function useDashboardSummary(
+  orgId: string | null,
+  options: CoachActivityQueryOptions = {},
+) {
   return useQuery<DashboardSummary>({
     queryKey: qk.dashboard(orgId),
     queryFn: () => api.getDashboardSummary(orgId as string),
     enabled: Boolean(orgId),
+    staleTime: 30_000,
+    refetchInterval: options.refetchInterval,
   });
 }
 
-export function useClients(orgId: string | null) {
+export function useClients(orgId: string | null, options: CoachActivityQueryOptions = {}) {
   return useQuery<ClientProfile[]>({
     queryKey: qk.clients(orgId),
     queryFn: () => api.getClients(orgId as string),
     enabled: Boolean(orgId),
+    staleTime: 30_000,
+    refetchInterval: options.refetchInterval,
   });
 }
 
@@ -49,6 +73,9 @@ export function useClientDetail(orgId: string | null, clientId: string | undefin
     queryKey: qk.client(orgId, clientId ?? ""),
     queryFn: () => api.getClientDetail(orgId as string, clientId as string),
     enabled: Boolean(orgId && clientId),
+    // The dossier header's badge comes from the same server-derived activity
+    // facts as the roster; a 30s memory keeps the two consistent.
+    staleTime: 30_000,
   });
 }
 
@@ -87,7 +114,18 @@ export function useTodayWorkout(orgId: string | null, date: string) {
 export function useWorkoutSchedule(orgId: string | null) {
   return useQuery<WorkoutSchedule>({
     queryKey: qk.schedule(orgId),
-    queryFn: () => api.getWorkoutSchedule(orgId as string, { days: 14 }),
+    // Same window as the offline pack (card #46): a session the pack stores
+    // must also be reachable from the hub's list.
+    queryFn: () => api.getWorkoutSchedule(orgId as string, { days: PLAN_SCHEDULE_WINDOW_DAYS }),
+    enabled: Boolean(orgId),
+  });
+}
+
+/** Trailing-30-day schedule adherence for the active plan (history page). */
+export function usePlanAdherence(orgId: string | null) {
+  return useQuery<PlanAdherence>({
+    queryKey: qk.adherence(orgId),
+    queryFn: () => api.getPlanAdherence(orgId as string, { days: 30 }),
     enabled: Boolean(orgId),
   });
 }
@@ -108,10 +146,19 @@ export function useWorkoutSessions(orgId: string | null, limit = 30) {
   });
 }
 
-export function useNotifications(orgId: string | null) {
-  return useQuery<AppNotification[]>({
+/**
+ * The inbox, page by page. `next` is an absolute URL on the wire; the app only
+ * needs its presence, because page N+1 is simply the next ordinal. The first
+ * page is 20 rows (the server default), which is plenty for a phone screen and
+ * keeps the initial gym-basement request small.
+ */
+export function useNotificationsFeed(orgId: string | null, pageSize = 20) {
+  return useInfiniteQuery<NotificationPage>({
     queryKey: qk.notifications(orgId),
-    queryFn: () => api.getNotifications(orgId),
+    queryFn: ({ pageParam }) =>
+      api.getNotifications(orgId, { page: pageParam as number, pageSize }),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage, allPages) => (lastPage.next ? allPages.length + 1 : undefined),
     enabled: Boolean(orgId),
   });
 }

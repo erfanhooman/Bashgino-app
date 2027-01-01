@@ -1,4 +1,5 @@
-import { router } from "expo-router";
+import { useQueryClient } from "@tanstack/react-query";
+import { router, useIsFocused } from "expo-router";
 import { CalendarCheck, CalendarRange, ChevronLeft, ClipboardList, Users } from "lucide-react-native";
 import { View } from "react-native";
 
@@ -7,10 +8,19 @@ import { Button } from "@/components/ui/button";
 import { ErrorState, SkeletonCard, StatTile } from "@/components/ui/layout";
 import { Avatar, Badge, Card, EmptyState, SectionHeader } from "@/components/ui/surface";
 import { AppText, PageTitle, ltrIsolate } from "@/components/ui/text";
+import { ActivityBadge, lastWorkoutLine } from "@/features/clients/activity";
 import { useClients, useDashboardSummary } from "@/hooks/queries";
+import { invalidateCoachActivity } from "@/services/query";
 import { useOrgId, useSession } from "@/store/session";
 import { useTheme } from "@/theme";
 import { formatJalaliDate, toPersianDigits } from "@bashgino/domain";
+
+/**
+ * Poll interval while the desk is visible. The feed is pull-only (no sockets,
+ * no heartbeat), so 45s keeps a coach's roster honest without hammering the
+ * API from every backgrounded phone.
+ */
+const COACH_DESK_POLL_MS = 45_000;
 
 /**
  * The coaching desk.
@@ -18,21 +28,28 @@ import { formatJalaliDate, toPersianDigits } from "@bashgino/domain";
  * Every number comes from `GET /dashboard-summary/`, which the server scopes to
  * the caller's roster — a coach's counts cover only their own trainees, an
  * admin's cover the gym. Nothing on this screen is estimated client-side.
+ *
+ * Subscription meters and capacity indicators are deliberately kept off the
+ * coaching desk to avoid clutter; they are housed exclusively in Settings and Billing.
  */
 export function CoachHome() {
   const theme = useTheme();
   const orgId = useOrgId();
   const user = useSession((state) => state.user);
-  const summary = useDashboardSummary(orgId);
-  const clients = useClients(orgId);
+  const isFocused = useIsFocused();
+  const queryClient = useQueryClient();
+  const poll = isFocused ? COACH_DESK_POLL_MS : false;
+  const summary = useDashboardSummary(orgId, { refetchInterval: poll });
+  const clients = useClients(orgId, { refetchInterval: poll });
 
   const firstName = (user?.full_name ?? "").trim().split(" ")[0] || "مربی";
   const week = summary.data?.week;
   const roster = (clients.data ?? []).filter((client) => client.status === "ACTIVE").slice(0, 4);
 
   const refreshAll = () => {
-    void summary.refetch();
-    void clients.refetch();
+    // Dashboard, roster and an open dossier all read the same activity facts;
+    // invalidating the three keys together keeps the badge consistent.
+    void invalidateCoachActivity(queryClient, orgId);
   };
 
   return (
@@ -146,18 +163,24 @@ export function CoachHome() {
                 >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                     <Avatar name={trainee?.full_name ?? "؟"} />
-                    <View style={{ flex: 1, gap: 2 }}>
+                    <View style={{ flex: 1, gap: 3 }}>
                       <AppText variant="body" weight="semibold" numberOfLines={1}>
                         {trainee?.full_name ?? "بدون نام"}
                       </AppText>
                       <AppText variant="caption" tone="muted" numeric>
                         {ltrIsolate(trainee?.phone_number ?? "—")}
                       </AppText>
+                      <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
+                        <ActivityBadge status={client.workout_status} />
+                        <Badge
+                          label={client.primary_coach ? client.primary_coach.full_name : "بدون مربی"}
+                          tone={client.primary_coach ? "neutral" : "warning"}
+                        />
+                      </View>
+                      <AppText variant="caption" tone="muted" numberOfLines={1}>
+                        {lastWorkoutLine(client.last_workout_completed_at)}
+                      </AppText>
                     </View>
-                    <Badge
-                      label={client.primary_coach ? client.primary_coach.full_name : "بدون مربی"}
-                      tone={client.primary_coach ? "neutral" : "warning"}
-                    />
                     <ChevronLeft size={16} color={theme.colors.textMuted} strokeWidth={2} />
                   </View>
                 </Card>

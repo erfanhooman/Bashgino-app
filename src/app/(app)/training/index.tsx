@@ -13,6 +13,7 @@ import { Badge, Card, EmptyState, MetaChip, SectionHeader } from "@/components/u
 import { SegmentedTabs } from "@/components/ui/tabs";
 import { AppText } from "@/components/ui/text";
 import { useRequireRole } from "@/hooks/useRequireRole";
+import { useLayoutDirection } from "@/i18n/direction";
 import * as api from "@/services/api/endpoints";
 import { qk } from "@/services/query";
 import { useOrgId } from "@/store/session";
@@ -44,6 +45,7 @@ export default function TrainingLibraryScreen() {
   useRequireRole(["COACH", "ORG_ADMIN"]);
 
   const theme = useTheme();
+  const direction = useLayoutDirection();
   const orgId = useOrgId();
   const { saved } = useLocalSearchParams<{ saved?: string }>();
   const { show } = useSnackbar();
@@ -70,6 +72,9 @@ export default function TrainingLibraryScreen() {
   useEffect(() => {
     if (!saved) return;
     show(`برنامه «${saved}» ذخیره شد.`, "success");
+    // The editor returns here with `?saved=`; consume it so a refresh or a
+    // Back re-entry cannot replay the toast (#65, web parity L105).
+    router.setParams({ saved: undefined });
     void queryClient.invalidateQueries({ queryKey: qk.planTemplates(orgId) });
   }, [saved, show, queryClient, orgId]);
 
@@ -180,6 +185,28 @@ export default function TrainingLibraryScreen() {
         <MetaChip label={`${toPersianDigits(template.exercise_count)} حرکت`} />
         <MetaChip label={`${toPersianDigits(template.assigned_count)} ورزشکار`} />
       </View>
+      {/* Direct section shortcuts: each opens the same program in the matching
+          editor section (info sheet / days list / students sheet). */}
+      <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+        <Button
+          label="اطلاعات"
+          size="sm"
+          variant="secondary"
+          onPress={() => router.push(`/training/builder/${template.id}?tab=info` as never)}
+        />
+        <Button
+          label="روزهای تمرین"
+          size="sm"
+          variant="secondary"
+          onPress={() => router.push(`/training/builder/${template.id}?tab=days` as never)}
+        />
+        <Button
+          label="شاگردان"
+          size="sm"
+          variant="secondary"
+          onPress={() => router.push(`/training/builder/${template.id}?tab=students` as never)}
+        />
+      </View>
     </Card>
   );
 
@@ -192,22 +219,32 @@ export default function TrainingLibraryScreen() {
       contentContainerStyle={{ gap: theme.spacing.md }}
       headerRight={<Button label="برنامه جدید" size="sm" icon={Plus} onPress={() => setCreateOpen(true)} />}
     >
-      <Input
-        placeholder="جست‌وجوی برنامه تمرینی"
-        value={search}
-        onChangeText={setSearch}
-        leading={<Search size={17} color={theme.colors.textMuted} strokeWidth={2} />}
-        autoCorrect={false}
-      />
+      {/*
+        Direction is pinned on the filter block instead of inherited from the
+        host: the Persian copy is right-aligned regardless of the device locale,
+        so the search icon and the first sort option have to sit at the inline
+        start. The Input keeps its own LTR contract for numeric values and the
+        tab order stays untouched — only the container's direction moves them.
+        The title row is rendered by Screen, so it follows the shell instead.
+      */}
+      <View style={{ direction, gap: theme.spacing.md }}>
+        <Input
+          placeholder="جست‌وجوی برنامه تمرینی"
+          value={search}
+          onChangeText={setSearch}
+          leading={<Search size={17} color={theme.colors.textMuted} strokeWidth={2} />}
+          autoCorrect={false}
+        />
 
-      <SegmentedTabs
-        options={[
-          { key: "recent", label: "تازه‌ترین" },
-          { key: "name", label: "الفبا" },
-        ]}
-        value={sort}
-        onChange={(key) => setSort(key as SortMode)}
-      />
+        <SegmentedTabs
+          options={[
+            { key: "recent", label: "تازه‌ترین" },
+            { key: "name", label: "الفبا" },
+          ]}
+          value={sort}
+          onChange={(key) => setSort(key as SortMode)}
+        />
+      </View>
 
       {query.isLoading ? (
         <SkeletonCard rows={4} />

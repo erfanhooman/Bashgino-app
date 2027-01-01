@@ -1,6 +1,6 @@
 import { Users } from "lucide-react-native";
 import type { ReactNode } from "react";
-import { Pressable, View, type ViewProps, type ViewStyle } from "react-native";
+import { Image, Pressable, View, type ViewProps, type ViewStyle } from "react-native";
 
 import { useTheme } from "@/theme";
 
@@ -141,7 +141,17 @@ export function MetaChip({ label, icon, style }: { label: string; icon?: ReactNo
 }
 
 /** Initials avatar — the app never blocks a row on a missing photo. */
-export function Avatar({ name, size = 40, inverse }: { name: string; size?: number; inverse?: boolean }) {
+export function Avatar({
+  name,
+  url,
+  size = 40,
+  inverse,
+}: {
+  name: string;
+  url?: string | null;
+  size?: number;
+  inverse?: boolean;
+}) {
   const theme = useTheme();
   const initial = (name || "?").trim().charAt(0);
   return (
@@ -154,15 +164,20 @@ export function Avatar({ name, size = 40, inverse }: { name: string; size?: numb
         borderRadius: size / 2,
         alignItems: "center",
         justifyContent: "center",
+        overflow: "hidden",
         backgroundColor: inverse ? "rgba(255,255,255,0.16)" : theme.colors.primarySubtle,
       }}
     >
-      <AppText
-        weight="bold"
-        style={{ color: inverse ? theme.colors.inverseText : theme.colors.brandInk, fontSize: size * 0.42 }}
-      >
-        {initial}
-      </AppText>
+      {url ? (
+        <Image source={{ uri: url }} style={{ width: size, height: size }} resizeMode="cover" />
+      ) : (
+        <AppText
+          weight="bold"
+          style={{ color: inverse ? theme.colors.inverseText : theme.colors.brandInk, fontSize: size * 0.42 }}
+        >
+          {initial}
+        </AppText>
+      )}
     </View>
   );
 }

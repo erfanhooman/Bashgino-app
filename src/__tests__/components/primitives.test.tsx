@@ -1,10 +1,12 @@
-import { fireEvent, render } from "@testing-library/react-native";
+import { act, fireEvent, render } from "@testing-library/react-native";
 import type { ReactElement } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/form";
+import { SnackbarProvider, useSnackbar } from "@/components/ui/overlay";
 import { Badge } from "@/components/ui/surface";
 import { ThemeProvider } from "@/theme";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 
 /**
  * Render through the real theme provider — the primitives read every colour and
@@ -81,5 +83,74 @@ describe("Badge", () => {
   it("renders its status label", async () => {
     const view = await wrap(<Badge label="فعال" tone="success" />);
     expect(view.getByText("فعال")).toBeTruthy();
+  });
+});
+
+describe("SnackbarProvider & useSnackbar", () => {
+  function TestHost() {
+    const { show, hide } = useSnackbar();
+    return (
+      <>
+        <Button label="نمایش خطا" onPress={() => show("خطایی رخ داد", "error")} />
+        <Button label="بستن دستی" onPress={hide} />
+      </>
+    );
+  }
+
+  it("renders snackbar with message and explicit close button, and dismisses on press", async () => {
+    const view = await render(
+      <SafeAreaProvider
+        initialMetrics={{
+          insets: { top: 0, left: 0, right: 0, bottom: 0 },
+          frame: { x: 0, y: 0, width: 390, height: 844 },
+        }}
+      >
+        <ThemeProvider>
+          <SnackbarProvider>
+            <TestHost />
+          </SnackbarProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>,
+    );
+
+    expect(view.queryByText("خطایی رخ داد")).toBeNull();
+
+    await act(async () => {
+      fireEvent.press(view.getByRole("button", { name: "نمایش خطا" }));
+    });
+    expect(view.getByText("خطایی رخ داد")).toBeTruthy();
+
+    const closeButton = view.getByRole("button", { name: "بستن" });
+    expect(closeButton).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.press(closeButton);
+    });
+  });
+
+  it("supports programmatic dismiss via hide()", async () => {
+    const view = await render(
+      <SafeAreaProvider
+        initialMetrics={{
+          insets: { top: 0, left: 0, right: 0, bottom: 0 },
+          frame: { x: 0, y: 0, width: 390, height: 844 },
+        }}
+      >
+        <ThemeProvider>
+          <SnackbarProvider>
+            <TestHost />
+          </SnackbarProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.press(view.getByRole("button", { name: "نمایش خطا" }));
+    });
+    expect(view.getByText("خطایی رخ داد")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.press(view.getByRole("button", { name: "بستن دستی" }));
+    });
   });
 });

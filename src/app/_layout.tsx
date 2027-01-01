@@ -8,7 +8,10 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { AppUpdateGate } from "@/components/appUpdate/AppUpdateGate";
 import { SnackbarProvider } from "@/components/ui/overlay";
-import { queryClient } from "@/services/query";
+import { OfflineSyncBridge } from "@/components/offline/OfflineSyncBridge";
+import { usePushNotifications } from "@/hooks/usePushNotifications";
+import { startNetworkMonitor } from "@/services/offline/network";
+import { queryClient, setupAppStatePlanRefresh } from "@/services/query";
 import { useSession } from "@/store/session";
 import { ThemeProvider, useThemeMode } from "@/theme";
 import { useAppFonts } from "@/theme/fonts";
@@ -17,6 +20,8 @@ SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 function RootNavigator() {
   const { isDark } = useThemeMode();
+  // One bridge for token registration, foreground invalidation and tap routing.
+  usePushNotifications();
   return (
     <>
       <StatusBar style={isDark ? "light" : "dark"} />
@@ -29,7 +34,13 @@ function RootNavigator() {
       >
         <Stack.Screen name="index" />
         <Stack.Screen name="login" options={{ animation: "fade" }} />
+        <Stack.Screen name="register" options={{ animation: "slide_from_left" }} />
         <Stack.Screen name="forgot-password" options={{ animation: "slide_from_left" }} />
+        <Stack.Screen name="invite/[token]" options={{ animation: "slide_from_left" }} />
+        <Stack.Screen name="terms" options={{ animation: "slide_from_left" }} />
+        <Stack.Screen name="support/index" options={{ animation: "slide_from_left" }} />
+        <Stack.Screen name="support/[id]" options={{ animation: "slide_from_left" }} />
+        <Stack.Screen name="billing" options={{ animation: "slide_from_left" }} />
         <Stack.Screen name="(app)" options={{ animation: "fade" }} />
         {/* Pushed detail screens live outside the tabs: a trip into one athlete
             or one plan is a drill-down with its own back button, not a tab. */}
@@ -62,6 +73,17 @@ export default function RootLayout() {
     void bootstrap();
   }, [bootstrap]);
 
+  useEffect(() => {
+    const subscription = setupAppStatePlanRefresh(queryClient);
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+
+  // One NetInfo subscription for the whole app; it feeds onlineManager, which
+  // pauses retries while the phone has no signal (card #46, T8).
+  useEffect(() => startNetworkMonitor(), []);
+
   const ready = fontsLoaded && status !== "booting";
 
   useEffect(() => {
@@ -78,6 +100,7 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <ThemeProvider>
             <SnackbarProvider>
+              <OfflineSyncBridge />
               {/* The update gate wraps the navigator: a blocked build never
                   mounts the tabs or the auth flow (ADR-020). */}
               <AppUpdateGate>

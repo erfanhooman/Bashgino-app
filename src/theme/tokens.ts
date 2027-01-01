@@ -63,6 +63,21 @@ export interface ThemeColors {
   inverseText: string;
   inverseMuted: string;
 
+  // Muscle map (card #165) — the two highlight colours are theme-invariant
+  // (muscle chips reuse them); the plate + figure steel flip with the theme.
+  heatPrimary: string;
+  heatSecondary: string;
+  musclePlate: string;
+  musclePlateGlow: string;
+  muscleBase: string;
+  muscleBaseDeep: string;
+  muscleBaseStroke: string;
+  muscleRegion: string;
+  muscleRegionDeep: string;
+  muscleRegionStroke: string;
+  muscleRegionDim: string;
+  muscleShadow: string;
+
   // Data visualisation
   chart1: string;
   chart2: string;
@@ -125,6 +140,19 @@ function buildColors(raw: RawColors): ThemeColors {
     inverseText: raw["color-inverse-text"],
     inverseMuted: raw["color-inverse-muted"],
 
+    heatPrimary: raw["color-heat-primary"],
+    heatSecondary: raw["color-heat-secondary"],
+    musclePlate: raw["color-muscle-plate"],
+    musclePlateGlow: raw["color-muscle-plate-glow"],
+    muscleBase: raw["color-muscle-base"],
+    muscleBaseDeep: raw["color-muscle-base-deep"],
+    muscleBaseStroke: raw["color-muscle-base-stroke"],
+    muscleRegion: raw["color-muscle-region"],
+    muscleRegionDeep: raw["color-muscle-region-deep"],
+    muscleRegionStroke: raw["color-muscle-region-stroke"],
+    muscleRegionDim: raw["color-muscle-region-dim"],
+    muscleShadow: raw["color-muscle-shadow"],
+
     chart1: raw["color-chart-1"],
     chart2: raw["color-chart-2"],
     chart3: raw["color-chart-3"],
@@ -157,15 +185,15 @@ export const spacing = {
   "6xl": 64,
 } as const;
 
-/** `rounded-sm/md/lg` in the web app are 6/10/14; `rounded-xl` stays Tailwind's 12. */
+/** `rounded-sm/md/lg` mirror the web tokens (8/16/24); `rounded-xl` stays Tailwind's 12. */
 export const radius = {
   none: 0,
-  sm: 6,
-  md: 10,
-  lg: 14,
+  sm: 8,
+  md: 16,
+  lg: 24,
   xl: 12,
   "2xl": 16,
-  "3xl": 20,
+  "3xl": 24,
   full: 999,
 } as const;
 

@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { Check, ClipboardList, Search } from "lucide-react-native";
+import { Ban, Check, ClipboardList, Search, Trash2 } from "lucide-react-native";
 import { useMemo, useState } from "react";
 import { View } from "react-native";
 
@@ -8,7 +8,7 @@ import { AppScreen } from "@/components/AppScreen";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/form";
 import { ErrorState, SkeletonCard } from "@/components/ui/layout";
-import { Sheet, useSnackbar } from "@/components/ui/overlay";
+import { Dialog, Sheet, useSnackbar } from "@/components/ui/overlay";
 import { Avatar, Badge, Card, EmptyState } from "@/components/ui/surface";
 import { SegmentedTabs } from "@/components/ui/tabs";
 import { AppText, ltrIsolate } from "@/components/ui/text";
@@ -40,6 +40,7 @@ export default function AdminClientsScreen() {
   const [tab, setTab] = useState("all");
   const [search, setSearch] = useState("");
   const [assigning, setAssigning] = useState<ClientProfile | null>(null);
+  const [memberAction, setMemberAction] = useState<ClientMemberAction | null>(null);
 
   const rows = useMemo(() => clients.data ?? [], [clients.data]);
   const unassigned = rows.filter((client) => !client.primary_coach);
@@ -49,6 +50,7 @@ export default function AdminClientsScreen() {
     return rows.filter((client) => {
       if (tab === "unassigned" && client.primary_coach) return false;
       if (tab === "active" && client.status !== "ACTIVE") return false;
+      if (tab === "archived" && client.status !== "ARCHIVED") return false;
       if (!needle) return true;
       return (
         (client.user?.full_name ?? "").toLowerCase().includes(needle) ||
@@ -66,6 +68,33 @@ export default function AdminClientsScreen() {
       show("مربی مسئول تعیین شد.", "success");
     },
     onError: (error) => show(error instanceof Error ? error.message : "تخصیص انجام نشد.", "error"),
+  });
+
+  // Suspend / restore / remove one trainee membership (admin action).
+  const act = useMutation({
+    mutationFn: async (action: ClientMemberAction) => {
+      if (action.kind === "remove") {
+        return api.removeOrganizationMember(orgId as string, action.membershipId);
+      }
+      return api.suspendOrganizationMember(
+        orgId as string,
+        action.membershipId,
+        action.kind === "suspend",
+      );
+    },
+    onSuccess: (_res, action) => {
+      void queryClient.invalidateQueries({ queryKey: qk.clients(orgId) });
+      setMemberAction(null);
+      show(
+        action.kind === "remove"
+          ? "شاگرد از باشگاه حذف شد."
+          : action.kind === "suspend"
+            ? "شاگرد تعلیق شد."
+            : "تعلیق شاگرد برداشته شد.",
+        "success",
+      );
+    },
+    onError: (err) => show(err instanceof Error ? err.message : "انجام نشد.", "error"),
   });
 
   return (
@@ -100,6 +129,7 @@ export default function AdminClientsScreen() {
           { key: "all", label: "همه", count: rows.length },
           { key: "unassigned", label: "بدون مربی", count: unassigned.length },
           { key: "active", label: "فعال", count: rows.filter((c) => c.status === "ACTIVE").length },
+          { key: "archived", label: "بایگانی", count: rows.filter((c) => c.status === "ARCHIVED").length },
         ]}
       />
 
@@ -127,7 +157,13 @@ export default function AdminClientsScreen() {
                     {ltrIsolate(client.user?.phone_number ?? "—")}
                   </AppText>
                 </View>
-                {client.primary_coach ? (
+                {client.is_suspended ? (
+                  <Badge
+                    label="تعلیق‌شده"
+                    tone="warning"
+                    icon={<Ban size={12} color={theme.colors.warning} strokeWidth={2} />}
+                  />
+                ) : client.primary_coach ? (
                   <Badge label={client.primary_coach.full_name} tone="neutral" />
                 ) : (
                   <Badge label="بدون مربی" tone="warning" />
@@ -139,6 +175,37 @@ export default function AdminClientsScreen() {
                 variant={client.primary_coach ? "secondary" : "primary"}
                 onPress={() => setAssigning(client)}
               />
+              {client.membership_id ? (
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  <Button
+                    label={client.is_suspended ? "رفع تعلیق" : "تعلیق شاگرد"}
+                    size="sm"
+                    variant="secondary"
+                    style={{ flex: 1 }}
+                    onPress={() =>
+                      setMemberAction({
+                        kind: client.is_suspended ? "unsuspend" : "suspend",
+                        membershipId: client.membership_id as string,
+                        name: client.user?.full_name ?? "",
+                      })
+                    }
+                  />
+                  <Button
+                    label="حذف از باشگاه"
+                    size="sm"
+                    variant="outline"
+                    icon={Trash2}
+                    style={{ flex: 1 }}
+                    onPress={() =>
+                      setMemberAction({
+                        kind: "remove",
+                        membershipId: client.membership_id as string,
+                        name: client.user?.full_name ?? "",
+                      })
+                    }
+                  />
+                </View>
+              ) : null}
             </Card>
           ))}
         </View>
@@ -184,6 +251,47 @@ export default function AdminClientsScreen() {
           })}
         </View>
       </Sheet>
+
+      <Dialog
+        visible={Boolean(memberAction)}
+        title={
+          memberAction?.kind === "remove"
+            ? "حذف شاگرد از باشگاه؟"
+            : memberAction?.kind === "suspend"
+              ? "تعلیق این شاگرد؟"
+              : "رفع تعلیق این شاگرد؟"
+        }
+        message={
+          memberAction?.kind === "remove"
+            ? `«${memberAction.name}» از باشگاه حذف می‌شود و دسترسی‌اش قطع می‌شود. اطلاعاتش پاک نمی‌شود و با دعوت تازه برمی‌گردد.`
+            : memberAction?.kind === "suspend"
+              ? `«${memberAction.name}» تا رفع تعلیق نمی‌تواند وارد این باشگاه شود یا در آن کاری انجام دهد.`
+              : memberAction?.name
+                ? `«${memberAction.name}» دوباره به این باشگاه دسترسی پیدا می‌کند.`
+                : undefined
+        }
+        confirmLabel={
+          memberAction?.kind === "remove"
+            ? "حذف از باشگاه"
+            : memberAction?.kind === "suspend"
+              ? "تعلیق"
+              : "رفع تعلیق"
+        }
+        destructive={memberAction?.kind === "remove"}
+        busy={act.isPending}
+        onCancel={() => {
+          if (!act.isPending) setMemberAction(null);
+        }}
+        onConfirm={() => {
+          if (memberAction) act.mutate(memberAction);
+        }}
+      />
     </AppScreen>
   );
 }
+
+type ClientMemberAction = {
+  kind: "suspend" | "unsuspend" | "remove";
+  membershipId: string;
+  name: string;
+};

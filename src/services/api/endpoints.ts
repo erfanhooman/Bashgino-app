@@ -6,6 +6,9 @@
  */
 import type {
   AppNotification,
+  BillingDuration,
+  BillingInfo,
+  BillingPlan,
   BodyMeasurement,
   ClientDetail,
   ClientProfile,
@@ -14,10 +17,14 @@ import type {
   Equipment,
   ExerciseDetail,
   ExerciseListItem,
+  ExpoPushToken,
+  ExpoPushTokenPayload,
   Invitation,
   LoginResponse,
   Membership,
   Muscle,
+  MuscleGroup,
+  NotificationPage,
   NotificationPreferences,
   NutritionLog,
   NutritionPlan,
@@ -26,12 +33,20 @@ import type {
   OrgCoach,
   Organization,
   PersonalRecord,
+  PlanAdherence,
   PlanTemplate,
   ProgressPhoto,
+  SupportTicketDetail,
+  TrainingPlanDay,
+  SupportTicketSummary,
   TodayWorkout,
   TrainingPlan,
+  TrialEligibility,
+  UpdateWorkoutSessionPayload,
   User,
   WorkoutDayDetail,
+  WorkoutDaySession,
+  WorkoutDraftPayload,
   WorkoutSchedule,
   WorkoutSessionSummary,
 } from "@bashgino/types";
@@ -194,9 +209,19 @@ export function archiveClient(orgId: string, clientId: string) {
   return apiRequest(`${V1}/clients/${clientId}/archive/`, { method: "POST", orgId });
 }
 
-export function getInvitations(orgId: string, status?: string): Promise<Invitation[]> {
-  const query = status ? `?status=${encodeURIComponent(status)}` : "";
-  return apiRequest<Invitation[]>(`${V1}/invitations/${query}`, { orgId });
+export function getInvitations(
+  orgId: string,
+  filter?: string | { status?: string; role?: string }
+): Promise<Invitation[]> {
+  if (typeof filter === "string") {
+    const query = filter ? `?status=${encodeURIComponent(filter)}` : "";
+    return apiRequest<Invitation[]>(`${V1}/invitations/${query}`, { orgId });
+  }
+  const query = new URLSearchParams();
+  if (filter?.status) query.set("status", filter.status);
+  if (filter?.role) query.set("role", filter.role);
+  const qs = query.toString() ? `?${query.toString()}` : "";
+  return apiRequest<Invitation[]>(`${V1}/organizations/invitations/${qs}`, { orgId });
 }
 
 export function inviteUser(orgId: string, payload: { phone_number: string; role: string; assigned_coach_id?: string }) {
@@ -207,22 +232,63 @@ export function resendInvitation(orgId: string, token: string) {
   return apiRequest<{ sms_sent?: boolean }>(`${V1}/invitations/${token}/resend/`, { method: "POST", orgId });
 }
 
+/** Cancel a pending invitation (PENDING → REVOKED; the link stops working). */
+export function revokeInvitation(orgId: string, token: string) {
+  return apiRequest(`${V1}/invitations/${token}/revoke/`, {
+    method: "POST",
+    orgId,
+    body: {},
+  });
+}
+
+/** Suspend or restore one coach/trainee membership in this space. */
+export function suspendOrganizationMember(orgId: string, membershipId: string, suspended: boolean) {
+  return apiRequest(`${V1}/organizations/members/${membershipId}/suspend/`, {
+    method: "POST",
+    orgId,
+    body: { suspended },
+  });
+}
+
+/** Remove a coach/trainee from the space (soft delete; rejoining restores). */
+export function removeOrganizationMember(orgId: string, membershipId: string) {
+  return apiRequest(`${V1}/organizations/members/${membershipId}/remove/`, {
+    method: "POST",
+    orgId,
+    body: {},
+  });
+}
+
 // ── Exercise catalogue ──────────────────────────────────────────────────────
 
 export function getExercises(params: {
   q?: string;
   page?: number;
   pageSize?: number;
+  /** Leaf muscle (canonical name or Persian label). Mutually exclusive with `parentMuscleGroup`. */
   muscle?: string;
+  /**
+   * Parent muscle group key from `getMuscleGroups()` (card #53). The backend
+   * expands it to every muscle in the group's regions, primary or secondary.
+   * Mutually exclusive with `muscle`: one request carries one muscle scope.
+   */
+  parentMuscleGroup?: string;
   equipment?: string;
   category?: string;
   ids?: string[];
 } = {}): Promise<ExerciseListItem[] | { count: number; next: string | null; results: ExerciseListItem[] }> {
+  // The server ANDs both filters when they are sent together, which turns a
+  // mixed parent+leaf state into a silently-empty library. The picker keeps the
+  // two scopes exclusive; this guard makes any future caller obey the contract.
+  if (params.muscle && params.parentMuscleGroup) {
+    throw new Error("getExercises: pass either muscle or parentMuscleGroup, never both");
+  }
   const query = new URLSearchParams();
   if (params.q) query.set("q", params.q);
   if (params.page) query.set("page", String(params.page));
   if (params.pageSize) query.set("page_size", String(params.pageSize));
   if (params.muscle) query.set("muscle", params.muscle);
+  if (params.parentMuscleGroup) query.set("parent_muscle_group", params.parentMuscleGroup);
   if (params.equipment) query.set("equipment", params.equipment);
   if (params.category) query.set("category", params.category);
   if (params.ids?.length) query.set("ids", params.ids.join(","));
@@ -236,6 +302,15 @@ export function getExerciseDetail(exerciseId: string): Promise<ExerciseDetail> {
 
 export function getMuscles(): Promise<Muscle[]> {
   return apiRequest<Muscle[]>(`${V1}/muscles/`);
+}
+
+/**
+ * Parent muscle groups for the picker (card #53). `AllowAny`: the app asks
+ * anonymously on purpose so an expired access token cannot 401 a public
+ * reference list and blank the chips.
+ */
+export function getMuscleGroups(): Promise<MuscleGroup[]> {
+  return apiRequest<MuscleGroup[]>(`${V1}/muscles/groups/`, { anonymous: true });
 }
 
 export function getEquipmentList(): Promise<Equipment[]> {
@@ -289,7 +364,7 @@ export function deletePlanTemplate(orgId: string, templateId: string): Promise<v
 export function setPlanTemplateAssignments(
   orgId: string,
   templateId: string,
-  payload: { client_profile_ids: string[]; sync_content?: boolean },
+  payload: { client_profile_ids: string[]; sync_content?: boolean; confirm_supersede?: boolean },
 ) {
   return apiRequest(`${V1}/plan-templates/${templateId}/assignments/`, {
     method: "PUT",
@@ -313,6 +388,54 @@ export function getWorkoutSchedule(orgId: string, params: { from?: string; days?
   return apiRequest<WorkoutSchedule>(`${V1}/training-plans/schedule/${suffix}`, { orgId });
 }
 
+export interface PlanRevisionRecord {
+  id: string;
+  revision_number: number;
+  created_at?: string;
+  created_by_name?: string;
+  snapshot?: {
+    name?: string;
+    goal?: string | null;
+    start_date?: string | null;
+    end_date?: string | null;
+    days?: TrainingPlanDay[];
+  };
+}
+
+/** History of a plan copy: the live state + every stored snapshot. */
+export function getTrainingPlanRevisions(
+  orgId: string,
+  planId: string,
+): Promise<{ current: { revision_number: number; status: string }; revisions: PlanRevisionRecord[] }> {
+  return apiRequest(`${V1}/training-plans/${planId}/revisions/`, { orgId });
+}
+
+/** Bring an old snapshot back as the plan content (and optionally activate it). */
+export function restoreTrainingPlanRevision(
+  orgId: string,
+  planId: string,
+  revisionNumber: number,
+  payload: { activate?: boolean; confirm_supersede?: boolean } = {},
+): Promise<TrainingPlan> {
+  return apiRequest(`${V1}/training-plans/${planId}/revisions/${revisionNumber}/restore/`, {
+    method: "POST",
+    orgId,
+    body: payload,
+  });
+}
+
+/** Trailing-window schedule adherence for the active plan (dated plans only). */
+export function getPlanAdherence(
+  orgId: string,
+  params: { days?: number; clientId?: string } = {},
+): Promise<PlanAdherence> {
+  const query = new URLSearchParams();
+  if (params.days) query.set("days", String(params.days));
+  if (params.clientId) query.set("client_id", params.clientId);
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return apiRequest<PlanAdherence>(`${V1}/training-plans/adherence/${suffix}`, { orgId });
+}
+
 export function getWorkoutDay(orgId: string, dayId: string, date?: string): Promise<WorkoutDayDetail> {
   const query = date ? `?date=${encodeURIComponent(date)}` : "";
   return apiRequest<WorkoutDayDetail>(`${V1}/training-plans/days/${dayId}/${query}`, { orgId });
@@ -328,13 +451,22 @@ function unwrapList<T>(payload: T[] | { results?: T[] } | null): T[] {
   return [];
 }
 
+/**
+ * `GET /api/v1/workout-sessions/` — a trainee's own history, or a coach's view
+ * of one assigned trainee.
+ *
+ * The coach scope is `?client_id=<profile>`, not `?client=`: the backend's
+ * `_client_for_request` reads `client_id`, checks the coach assignment and
+ * returns 403 otherwise. A `?client=` query is silently ignored, which used to
+ * render an empty dossier timeline for every coach.
+ */
 export function getWorkoutSessions(
   orgId: string,
   params: { limit?: number; clientId?: string } = {},
 ): Promise<WorkoutSessionSummary[]> {
   const query = new URLSearchParams();
   if (params.limit) query.set("limit", String(params.limit));
-  if (params.clientId) query.set("client", params.clientId);
+  if (params.clientId) query.set("client_id", params.clientId);
   const suffix = query.toString() ? `?${query.toString()}` : "";
   return apiRequest<WorkoutSessionSummary[] | { results: WorkoutSessionSummary[] }>(
     `${V1}/workout-sessions/${suffix}`,
@@ -345,6 +477,52 @@ export function getWorkoutSessions(
 export function completeWorkout(orgId: string, payload: CompleteWorkoutPayload): Promise<WorkoutSessionSummary> {
   return apiRequest<WorkoutSessionSummary>(`${V1}/workout-sessions/complete/`, {
     method: "POST",
+    orgId,
+    body: payload,
+  });
+}
+
+/**
+ * Auto-save the live draft of a workout in progress (card #161). Upsert keyed
+ * by `client_session_uuid`; the draft never counts as history until
+ * `completeWorkout` promotes the same attempt id.
+ */
+export function saveWorkoutDraft(
+  orgId: string,
+  payload: WorkoutDraftPayload,
+): Promise<{ session: WorkoutDaySession }> {
+  return apiRequest<{ session: WorkoutDaySession }>(`${V1}/workout-sessions/draft/`, {
+    method: "PUT",
+    orgId,
+    body: payload,
+  });
+}
+
+/** Discard an in-progress draft (zero-set exit → status back to pending). */
+export function discardWorkoutDraft(orgId: string, clientSessionUuid: string): Promise<void> {
+  return apiRequest<void>(
+    `${V1}/workout-sessions/draft/?client_session_uuid=${encodeURIComponent(clientSessionUuid)}`,
+    { method: "DELETE", orgId },
+  );
+}
+
+/**
+ * Correct a logged session's manual duration (card #51) — the only field the
+ * API lets a trainee or their coach edit after the fact. `null` clears it and
+ * the length derives from the timestamps again. Answers the updated summary
+ * row, so the history cache can be patched without a refetch.
+ *
+ * A re-POST of `complete/` with the same `client_session_uuid` deliberately
+ * does NOT edit anything: the first write wins, and this endpoint is the one
+ * correction path.
+ */
+export function updateWorkoutSession(
+  orgId: string,
+  sessionId: string,
+  payload: UpdateWorkoutSessionPayload,
+): Promise<WorkoutSessionSummary> {
+  return apiRequest<WorkoutSessionSummary>(`${V1}/workout-sessions/${sessionId}/`, {
+    method: "PATCH",
     orgId,
     body: payload,
   });
@@ -404,8 +582,36 @@ export function getProgressPhotos(orgId: string, clientId?: string): Promise<Pro
 
 // ── Notifications ───────────────────────────────────────────────────────────
 
-export function getNotifications(orgId?: string | null): Promise<AppNotification[]> {
-  return apiRequest<AppNotification[]>(`${V1}/notifications/`, { orgId });
+/**
+ * `GET /notifications/` — newest first, always paginated.
+ *
+ * The API answers `{count, next, previous, page_size, results}`. An older
+ * deployment (or a proxy that unwraps the envelope) may still answer a bare
+ * array; normalising here keeps the inbox screen from rendering `undefined`
+ * rows during a rollout.
+ */
+export async function getNotifications(
+  orgId?: string | null,
+  params: { page?: number; pageSize?: number } = {},
+): Promise<NotificationPage> {
+  const query = new URLSearchParams();
+  if (params.page) query.set("page", String(params.page));
+  if (params.pageSize) query.set("page_size", String(params.pageSize));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  const payload = await apiRequest<NotificationPage | AppNotification[]>(
+    `${V1}/notifications/${suffix}`,
+    { orgId },
+  );
+  if (Array.isArray(payload)) {
+    return { count: payload.length, next: null, previous: null, results: payload };
+  }
+  return {
+    count: payload?.count ?? payload?.results?.length ?? 0,
+    next: payload?.next ?? null,
+    previous: payload?.previous ?? null,
+    page_size: payload?.page_size,
+    results: payload?.results ?? [],
+  };
 }
 
 export function getUnreadCount(orgId?: string | null): Promise<{ unread_count: number }> {
@@ -418,6 +624,26 @@ export function markNotificationRead(orgId: string | null, id: string) {
 
 export function markAllNotificationsRead(orgId: string | null) {
   return apiRequest(`${V1}/notifications/mark-all-read/`, { method: "POST", orgId });
+}
+
+/**
+ * Register this device's Expo token. `token` is the upsert key: re-registering
+ * from the same phone (or after switching accounts) moves the row instead of
+ * leaving a second one that would push to the wrong person.
+ */
+export function registerExpoPushToken(payload: ExpoPushTokenPayload): Promise<ExpoPushToken> {
+  return apiRequest<ExpoPushToken>(`${V1}/notifications/push-token/`, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+/** Remove this device's token on sign-out. Body `{token}` is the contract. */
+export function unregisterExpoPushToken(token: string): Promise<{ message?: string; deleted?: number }> {
+  return apiRequest(`${V1}/notifications/push-token/`, {
+    method: "DELETE",
+    body: { token },
+  });
 }
 
 export function getNotificationPreferences(orgId?: string | null): Promise<NotificationPreferences> {
@@ -448,11 +674,16 @@ export function instantiateTemplate(
   templateId: string,
   clientProfileId: string,
   name?: string,
+  confirmSupersede?: boolean,
 ): Promise<TrainingPlan> {
   return apiRequest<TrainingPlan>(`${V1}/plan-templates/${templateId}/instantiate/`, {
     method: "POST",
     orgId,
-    body: { client_profile: clientProfileId, ...(name ? { name } : {}) },
+    body: {
+      client_profile: clientProfileId,
+      ...(name ? { name } : {}),
+      ...(confirmSupersede ? { confirm_supersede: true } : {}),
+    },
   });
 }
 
@@ -535,7 +766,7 @@ export function createCustomExercise(
 // These run before a session exists, so they opt out of the Authorization header
 // (`anonymous`) and must not carry a tenant id.
 
-export function register(payload: {
+export async function register(payload: {
   full_name: string;
   phone_number?: string;
   email?: string;
@@ -549,7 +780,7 @@ export function register(payload: {
   terms_accepted: true;
   terms_version?: string;
 }): Promise<LoginResponse> {
-  return apiRequest<LoginResponse>(`${V1}/auth/register/`, {
+  const body = await apiRequest<LoginResponse>(`${V1}/auth/register/`, {
     method: "POST",
     anonymous: true,
     body: {
@@ -557,6 +788,10 @@ export function register(payload: {
       password_confirm: payload.password_confirm ?? payload.password,
     },
   });
+  if (body.access_token) {
+    await saveTokens(body.access_token, body.refresh_token ?? null);
+  }
+  return body;
 }
 
 export function getSpaceDetailsSchema(language: "fa" | "en" = "fa") {
@@ -604,7 +839,7 @@ export function verifyInviteOtp(token: string, code: string) {
   });
 }
 
-export function claimInvitation(
+export async function claimInvitation(
   token: string,
   payload: {
     verification_id: string;
@@ -612,23 +847,77 @@ export function claimInvitation(
     password: string;
     password_confirm?: string;
     birth_date?: string | null;
+    terms_accepted?: boolean;
+    terms_version?: string;
   },
 ): Promise<LoginResponse> {
-  return apiRequest<LoginResponse>(`${V1}/invitations/${token}/claim/`, {
+  const body = await apiRequest<LoginResponse>(`${V1}/invitations/${token}/claim/`, {
     method: "POST",
     anonymous: true,
     body: {
       ...payload,
       password_confirm: payload.password_confirm ?? payload.password,
       birth_date: payload.birth_date ?? null,
+      terms_accepted: payload.terms_accepted ?? true,
     },
+  });
+  if (body.access_token) {
+    await saveTokens(body.access_token, body.refresh_token ?? null);
+  }
+  return body;
+}
+
+export async function acceptInvitation(token: string): Promise<LoginResponse> {
+  const body = await apiRequest<LoginResponse>(`${V1}/invitations/${token}/claim/`, {
+    method: "POST",
+    body: {},
+  });
+  if (body.access_token) {
+    await saveTokens(body.access_token, body.refresh_token ?? null);
+  }
+  return body;
+}
+
+export function getTerms() {
+  return apiRequest<{
+    version: string;
+    effective_date: string;
+    content: string;
+    sections?: { title: string; body: string }[];
+  }>(`${V1}/auth/terms/`, { anonymous: true });
+}
+
+// ── Support ─────────────────────────────────────────────────────────────────
+
+export function getSupportTickets(): Promise<SupportTicketSummary[]> {
+  return apiRequest<SupportTicketSummary[]>(`${V1}/support/tickets/`);
+}
+
+export function createSupportTicket(payload: {
+  subject: string;
+  message: string;
+  priority?: string;
+}): Promise<SupportTicketDetail> {
+  return apiRequest<SupportTicketDetail>(`${V1}/support/tickets/`, {
+    method: "POST",
+    body: payload,
   });
 }
 
-export function acceptInvitation(token: string): Promise<LoginResponse> {
-  return apiRequest<LoginResponse>(`${V1}/invitations/${token}/claim/`, {
+export function getSupportTicket(id: string): Promise<SupportTicketDetail> {
+  return apiRequest<SupportTicketDetail>(`${V1}/support/tickets/${id}/`);
+}
+
+export function replySupportTicket(id: string, message: string): Promise<SupportTicketDetail> {
+  return apiRequest<SupportTicketDetail>(`${V1}/support/tickets/${id}/messages/`, {
     method: "POST",
-    body: {},
+    body: { message },
+  });
+}
+
+export function closeSupportTicket(id: string): Promise<SupportTicketDetail> {
+  return apiRequest<SupportTicketDetail>(`${V1}/support/tickets/${id}/close/`, {
+    method: "POST",
   });
 }
 
@@ -688,5 +977,64 @@ export function uploadAvatar(uri: string, mimeType = "image/jpeg") {
   return apiRequest<{ avatar_url?: string }>(`${V1}/users/me/avatar/`, {
     method: "POST",
     body: form,
+  });
+}
+
+// ── Billing & Subscriptions ─────────────────────────────────────────────────
+
+export function getBillingPlans() {
+  return apiRequest<{
+    plans: BillingPlan[];
+    durations?: BillingDuration[];
+    currency?: string;
+    /** False while the gateway has no credentials: paid checkout is off. */
+    payments_enabled?: boolean;
+    /** One trial per verified phone, across all workspaces (cards #72/#50). */
+    trial_available?: boolean;
+    trial_eligibility?: TrialEligibility;
+  }>(`${V1}/billing/plans/`);
+}
+
+/**
+ * Persian copy for a trial blocked for this phone. The server remains the
+ * authority (`trial_available` / `trial_eligibility.reason`); this only
+ * translates its verdict so the UI never shows the raw code or a wrong
+ * message. Unknown reasons fall back to a neutral unavailable line.
+ */
+export function trialBlockedMessage(reason: string | null | undefined): string {
+  switch (reason) {
+    case "TRIAL_ALREADY_USED":
+      return "دوره آزمایشی برای این شماره موبایل قبلاً استفاده شده است؛ پلن‌های اشتراکی همیشه قابل خرید هستند.";
+    case "TRIAL_PHONE_UNVERIFIED":
+      return "برای فعال‌سازی دوره آزمایشی، ابتدا شماره موبایل خود را تأیید کنید.";
+    case "AUTHENTICATION_REQUIRED":
+      return "برای مشاهده وضعیت دوره آزمایشی وارد حساب کاربری شوید.";
+    default:
+      return "دوره آزمایشی در حال حاضر در دسترس نیست؛ لطفاً یکی از پلن‌های اشتراکی را انتخاب کنید.";
+  }
+}
+
+export function getSubscription(orgId?: string | null): Promise<BillingInfo> {
+  return apiRequest<BillingInfo>(`${V1}/billing/subscription/`, { orgId });
+}
+
+/** Claim the verified phone's one-time free period (never touches the gateway). */
+export function activateTrial(): Promise<{ subscription: BillingInfo }> {
+  return apiRequest(`${V1}/billing/trial/activate/`, {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function checkoutPlan(
+  planSlug: string,
+  durationMonths = 1,
+): Promise<{
+  order: unknown;
+  payment: { payment_url?: string; gateway_url?: string; redirect_url?: string };
+}> {
+  return apiRequest(`${V1}/billing/checkout/`, {
+    method: "POST",
+    body: { plan_slug: planSlug, duration_months: durationMonths },
   });
 }

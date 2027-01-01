@@ -12,7 +12,9 @@ import { ErrorState, SkeletonCard } from "@/components/ui/layout";
 import { Dialog, useSnackbar } from "@/components/ui/overlay";
 import { Badge, Card, EmptyState, MetaChip, SectionHeader } from "@/components/ui/surface";
 import { AppText } from "@/components/ui/text";
-import { ExercisePickerSheet, PlanDayCard } from "@/features/training/PlanDayCard";
+import { PlanDayCard } from "@/features/training/PlanDayCard";
+import { BuilderExerciseWizardSheet } from "@/features/training/BuilderExerciseWizardSheet";
+import { ScheduleModePicker } from "@/features/training/ScheduleModePicker";
 import { useExerciseCatalogueSlice } from "@/hooks/useExerciseArtwork";
 import { useRequireRole } from "@/hooks/useRequireRole";
 import * as api from "@/services/api/endpoints";
@@ -21,6 +23,7 @@ import { useOrgId } from "@/store/session";
 import { useTheme } from "@/theme";
 import {
   CUSTOM_GOAL,
+  MAX_TRAINING_DAYS,
   TRAINING_GOALS,
   buildTemplatePayload,
   createDay,
@@ -28,16 +31,19 @@ import {
   duplicateDay,
   duplicateExercise,
   goalLabel,
-  hasMetaErrors,
   hydrateTemplateDays,
   hydrateTemplateMeta,
+  nextFreeWeekday,
+  normaliseScheduleDays,
   serializeWorkoutDays,
+  templateScheduleMode,
   toPersianDigits,
   validateTemplateMeta,
   validateWorkoutDays,
   type ExerciseLibraryItem,
   type PlanDayDraft,
   type PlanTemplateMetaDraft,
+  type ScheduleMode,
 } from "@bashgino/domain";
 import type { TrainingPlan } from "@bashgino/types";
 
@@ -71,6 +77,7 @@ export default function TrainingPlanEditorScreen() {
     description: "",
   });
   const [startDate, setStartDate] = useState<string | null>(null);
+  const [scheduleMode, setScheduleMode] = useState<ScheduleMode>("WEEKLY");
   const [days, setDays] = useState<PlanDayDraft[]>([]);
   const [pickerDay, setPickerDay] = useState<string | null>(null);
   // One catalogue request for every exercise in the draft, so each row shows the
@@ -89,6 +96,7 @@ export default function TrainingPlanEditorScreen() {
     hydratedFor.current = query.data.id;
     setMeta(hydrateTemplateMeta(query.data));
     setStartDate(query.data.start_date ?? null);
+    setScheduleMode(templateScheduleMode(query.data));
     setDays(hydrateTemplateDays(query.data as unknown as { days?: unknown[] }));
     setDirty(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -108,16 +116,18 @@ export default function TrainingPlanEditorScreen() {
   const save = useMutation({
     mutationFn: async () => {
       const metaCheck = validateTemplateMeta(meta);
-      if (hasMetaErrors(metaCheck) || !metaCheck.valid) {
+      // `validateTemplateMeta` reports `valid` alongside its field errors, so
+      // `hasMetaErrors` (which counts keys) would always be true here.
+      if (!metaCheck.valid) {
         throw new Error(metaCheck.name ?? "اطلاعات برنامه معتبر نیست.");
       }
-      const dayCheck = validateWorkoutDays(days);
+      const dayCheck = validateWorkoutDays(days, { scheduleMode });
       if (!dayCheck.valid) throw new Error("برای ذخیره، پارامترهای نامعتبر روزهای تمرینی را اصلاح کنید.");
       return api.updateTrainingPlan(orgId as string, planId as string, {
-        ...buildTemplatePayload(meta, days),
+        ...buildTemplatePayload(meta, days, scheduleMode),
         start_date: startDate ?? undefined,
         revision_number: query.data?.revision_number,
-        days: serializeWorkoutDays(days),
+        days: serializeWorkoutDays(days, scheduleMode),
       });
     },
     onSuccess: () => {
@@ -202,7 +212,12 @@ export default function TrainingPlanEditorScreen() {
           <MetaChip label={`${toPersianDigits(days.length)} روز`} />
           <MetaChip label={`${toPersianDigits(exerciseCount)} حرکت`} />
         </View>
-        <JalaliDateField label="تاریخ شروع" required value={startDate} onChange={setStartDate} />
+        <JalaliDateField
+          label={scheduleMode === "FLEXIBLE" ? "تاریخ شروع (اختیاری)" : "تاریخ شروع"}
+          required={scheduleMode !== "FLEXIBLE"}
+          value={startDate}
+          onChange={setStartDate}
+        />
         <Input label="عنوان برنامه" value={meta.name} onChangeText={(name) => { setMeta({ ...meta, name }); touch(); }} />
         <Input
           label="توضیح"
@@ -242,6 +257,15 @@ export default function TrainingPlanEditorScreen() {
       </Card>
 
       <View style={{ gap: theme.spacing.sm }}>
+        <ScheduleModePicker
+          value={scheduleMode}
+          onChange={(mode) => {
+            setDays((current) => normaliseScheduleDays(current, mode));
+            setScheduleMode(mode);
+            touch();
+          }}
+        />
+
         <SectionHeader title="روزهای تمرینی" hint={`${toPersianDigits(days.length)} روز`} />
         {days.length === 0 ? (
           <EmptyState
@@ -252,7 +276,11 @@ export default function TrainingPlanEditorScreen() {
                 label="افزودن روز"
                 icon={Plus}
                 onPress={() => {
-                  setDays((current) => [...current, createDay(current)]);
+                  setDays((current) =>
+                    current.length >= MAX_TRAINING_DAYS
+                      ? current
+                      : [...current, createDay(current, scheduleMode)],
+                  );
                   touch();
                 }}
               />
@@ -264,9 +292,13 @@ export default function TrainingPlanEditorScreen() {
               key={day.key}
               day={day}
               index={index}
+              scheduleMode={scheduleMode}
               canMoveUp={index > 0}
               canMoveDown={index < days.length - 1}
               onPatch={(patch) => {
+                if (patch.weekday !== undefined && scheduleMode === "FLEXIBLE" && patch.weekday !== null) {
+                  return;
+                }
                 setDays((current) => current.map((entry) => (entry.key === day.key ? { ...entry, ...patch } : entry)));
                 touch();
               }}
@@ -275,7 +307,14 @@ export default function TrainingPlanEditorScreen() {
                 touch();
               }}
               onDuplicate={() => {
-                setDays((current) => [...current, duplicateDay(day)]);
+                setDays((current) => {
+                  if (current.length >= MAX_TRAINING_DAYS) return current;
+                  const copy = duplicateDay(
+                    day,
+                    scheduleMode === "FLEXIBLE" ? null : nextFreeWeekday(current),
+                  );
+                  return [...current, copy];
+                });
                 touch();
               }}
               onMove={(direction) => {
@@ -342,7 +381,11 @@ export default function TrainingPlanEditorScreen() {
           variant="secondary"
           icon={Plus}
           onPress={() => {
-            setDays((current) => [...current, createDay(current)]);
+            setDays((current) =>
+              current.length >= MAX_TRAINING_DAYS
+                ? current
+                : [...current, createDay(current, scheduleMode)],
+            );
             touch();
           }}
         />
@@ -356,19 +399,23 @@ export default function TrainingPlanEditorScreen() {
         </Card>
       ) : null}
 
-      <ExercisePickerSheet
+      <BuilderExerciseWizardSheet
         visible={Boolean(pickerDay)}
         onClose={() => setPickerDay(null)}
-        onSelect={(item: ExerciseLibraryItem) => {
+        onConfirm={(drafts) => {
           if (!pickerDay) return;
           setDays((current) =>
             current.map((entry) =>
               entry.key === pickerDay
-                ? { ...entry, exercises: [...entry.exercises, createExerciseDraft(item)] }
+                ? {
+                    ...entry,
+                    exercises: [...entry.exercises, ...drafts],
+                  }
                 : entry,
             ),
           );
           touch();
+          setPickerDay(null);
         }}
       />
 
